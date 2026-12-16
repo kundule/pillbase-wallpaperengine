@@ -1,0 +1,21 @@
+{
+  "_comment": "Ricelin: Persona 5 comment ticker (object 2192) fades out as it slides off to the left instead of showing outside its box. Same 300-frame loop as its origin slide: hidden at the right edge (0-30), fades in while sliding in (30-60), fades out while sliding out (240-262), hidden while parked at the left (262-300).",
+  "objects": {
+    "2192": {
+      "alpha": {
+        "value": 1.0,
+        "animation": {
+          "options": { "fps": 30, "length": 300, "mode": "loop", "wraploop": false },
+          "c0": [
+            { "frame": 0, "value": 0 },
+            { "frame": 30, "value": 0 },
+            { "frame": 60, "value": 1 },
+            { "frame": 240, "value": 1 },
+            { "frame": 262, "value": 0 },
+            { "frame": 300, "value": 0 }
+          ]
+        }
+      }
+    }
+  }
+}

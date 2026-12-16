@@ -1,0 +1,11 @@
+# build trees, makepkg dirs and the upstream clones (dev/ changes live in sound-layers.patch)
+/build/
+/build-asan/
+/scratch/
+/src/
+/pkg/
+/dev/
+/linux-wallpaperengine/
+/.cache/
+*.log
+*.pkg.tar.zst
