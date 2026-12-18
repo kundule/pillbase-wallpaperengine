@@ -22,10 +22,21 @@ index 3de95dee..ba571761 100644
  # Install the main executable and shared library via install(TARGETS)
  # so that CMake automatically strips/replaces the build-time RPATH.
 diff --git a/src/WallpaperEngine/Application/ApplicationContext.cpp b/src/WallpaperEngine/Application/ApplicationContext.cpp
-index e86f750b..131c58f6 100644
+index e86f750b..8091b6ef 100644
 --- a/src/WallpaperEngine/Application/ApplicationContext.cpp
 +++ b/src/WallpaperEngine/Application/ApplicationContext.cpp
-@@ -580,6 +580,76 @@ void ApplicationContext::loadSettingsFromArgv () {
+@@ -510,6 +510,10 @@ void ApplicationContext::loadSettingsFromArgv () {
+ 	    this->settings.render.pauseOnFullscreenOnlyWhenActive = true;
+ 	});
+ 
++    performanceGroup.add_argument ("--pause-file")
++	.help ("Pause the outputs named in this file (one per line, * for all); re-read whenever it changes")
++	.store_into (this->settings.render.pauseFile);
++
+     performanceGroup.add_argument ("--fullscreen-pause-ignore-appid")
+ 	.help ("Wayland only: ignore fullscreen windows whose app_id contains this value (repeatable)")
+ 	.action ([this] (const std::string& value) -> void {
+@@ -580,6 +584,76 @@ void ApplicationContext::loadSettingsFromArgv () {
  	.flag ()
  	.action ([this] (const std::string& value) -> void { this->settings.mouse.disableparallax = true; });
  
@@ -102,7 +113,7 @@ index e86f750b..131c58f6 100644
      configurationGroup.add_argument ("-l", "--list-properties")
  	.help ("List all the available properties and their configuration")
  	.flag ()
-@@ -668,8 +738,10 @@ void ApplicationContext::loadSettingsFromArgv () {
+@@ -668,8 +742,10 @@ void ApplicationContext::loadSettingsFromArgv () {
  	}
  
  	this->settings.audio.volume = std::max (0, std::min (this->settings.audio.volume, 128));
@@ -115,10 +126,22 @@ index e86f750b..131c58f6 100644
  	// use std::cout on this in case logging is disabled, this way it's easy to look at what is running
  	std::stringbuf buffer;
 diff --git a/src/WallpaperEngine/Application/ApplicationContext.h b/src/WallpaperEngine/Application/ApplicationContext.h
-index 6a73fe92..bc187e19 100644
+index 6a73fe92..620981fd 100644
 --- a/src/WallpaperEngine/Application/ApplicationContext.h
 +++ b/src/WallpaperEngine/Application/ApplicationContext.h
-@@ -174,6 +174,37 @@ public:
+@@ -127,6 +127,11 @@ public:
+ 	     * Example: "firefox" will match "org.mozilla.firefox".
+ 	     */
+ 	    std::vector<std::string> fullscreenPauseIgnoreAppIds;
++	    /**
++	     * File listing outputs to pause, one name per line ("*" pauses all); re-read when it changes.
++	     * Lets a shell pause wallpapers it knows are covered. Empty = off.
++	     */
++	    std::string pauseFile;
+ 	    /** Render debugging switches for scene compatibility work */
+ 	    struct {
+ 		bool baseOnly;
+@@ -174,6 +179,37 @@ public:
  	    bool disableparallax;
  	} mouse;
  
@@ -156,7 +179,15 @@ index 6a73fe92..bc187e19 100644
  	/**
  	 * Screenshot settings
  	 */
-@@ -233,6 +264,21 @@ public:
+@@ -206,6 +242,7 @@ public:
+             .pauseOnFullscreen = true,
+             .pauseOnFullscreenOnlyWhenActive = false,
+             .fullscreenPauseIgnoreAppIds = {},
++            .pauseFile = "",
+             .debug = {
+                 .baseOnly = false,
+                 .noSolidFinal = false,
+@@ -233,6 +270,21 @@ public:
              .enabled = true,
              .disableparallax = false,
          },
@@ -179,10 +210,21 @@ index 6a73fe92..bc187e19 100644
              .take = false,
              .delay = 5,
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..d78787d1 100644
+index c9107afc..62a88b7f 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-@@ -575,7 +575,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
+@@ -25,6 +25,10 @@
+ #include <algorithm>
+ #include <climits>
+ #include <numeric>
++#include <array>
++#include <fstream>
++#include <set>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #define STB_IMAGE_WRITE_IMPLEMENTATION
+ #include <stb_image_write.h>
+@@ -575,7 +579,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
  
  	// bind the wallpaper's FBO to read from it directly
  	// this is more reliable than the default framebuffer on some drivers (NVIDIA/Wayland)
@@ -191,7 +233,41 @@ index c9107afc..d78787d1 100644
  
  	// ensure rendering is complete before reading
  	glFinish ();
-@@ -958,6 +958,23 @@ void WallpaperApplication::cleanup () {
+@@ -857,11 +861,15 @@ void WallpaperApplication::render () {
+     static struct tm* timeinfo;
+ 
+     if (this->m_isPaused) {
+-	usleep (FULLSCREEN_CHECK_WAIT_TIME);
+-	if (this->m_fullScreenDetector->anythingFullscreen () && this->m_context.state.general.keepRunning) {
++	// nothing is drawn: wait (handling Wayland events, so the connection never backs up), then look again
++	m_videoDriver->idle (FULLSCREEN_CHECK_WAIT_TIME);
++	if (m_videoDriver->closeRequested ()) {
++	    sLog.out ("Stop requested by driver");
++	    this->m_context.state.general.keepRunning = false;
++	}
++	if (this->updatePausedOutputs () && this->m_context.state.general.keepRunning) {
+ 	    return;
+ 	}
+-	m_renderContext->setPause (false);
+ 
+ 	// account for paused duration in playlist timers
+ 	const auto pausedNow = std::chrono::steady_clock::now ();
+@@ -927,12 +935,10 @@ void WallpaperApplication::render () {
+ 	    }
+ 	}
+ #endif /* DEMOMODE */
+-	// check for fullscreen windows and wait until there's none fullscreen
+-	if (this->m_fullScreenDetector->anythingFullscreen () && this->m_context.state.general.keepRunning) {
++	// pause outputs showing a fullscreen window or named in --pause-file; with all of them paused, stop the loop
++	if (this->updatePausedOutputs () && this->m_context.state.general.keepRunning) {
+ 	    this->m_isPaused = true;
+ 	    this->m_pauseStart = std::chrono::steady_clock::now ();
+-
+-	    m_renderContext->setPause (true);
+ 	    return;
+ 	}
+     }
+@@ -958,6 +964,23 @@ void WallpaperApplication::cleanup () {
      close_encoder ();
  #endif /* DEMOMODE */
  
@@ -215,11 +291,99 @@ index c9107afc..d78787d1 100644
      SDL_Quit ();
  }
  
+@@ -969,6 +992,76 @@ void WallpaperApplication::show () {
+     cleanup ();
+ }
+ 
++void WallpaperApplication::readPauseFile () {
++    const auto& path = this->m_context.settings.render.pauseFile;
++
++    if (path.empty ()) {
++	return;
++    }
++
++    struct stat st {};
++    std::array<int64_t, 4> stamp { -1, -1, -1, -1 };
++
++    if (stat (path.c_str (), &st) == 0) {
++	stamp = { static_cast<int64_t> (st.st_ino), static_cast<int64_t> (st.st_size),
++		  static_cast<int64_t> (st.st_mtim.tv_sec), static_cast<int64_t> (st.st_mtim.tv_nsec) };
++    }
++
++    if (stamp == this->m_pauseFileStamp) {
++	return;
++    }
++
++    this->m_pauseFileStamp = stamp;
++    this->m_filePausedOutputs.clear ();
++
++    std::ifstream file (path);
++    std::string line;
++
++    while (std::getline (file, line)) {
++	const auto begin = line.find_first_not_of (" \t\r");
++	const auto end = line.find_last_not_of (" \t\r");
++
++	if (begin != std::string::npos) {
++	    this->m_filePausedOutputs.insert (line.substr (begin, end - begin + 1));
++	}
++    }
++}
++
++bool WallpaperApplication::updatePausedOutputs () {
++    std::set<std::string> wanted = this->m_fullScreenDetector->fullscreenOutputs ();
++
++    this->readPauseFile ();
++    wanted.insert (this->m_filePausedOutputs.begin (), this->m_filePausedOutputs.end ());
++
++    const bool all = wanted.contains ("*");
++    // an output must have run a few seconds first, so a wallpaper that starts covered never freezes on its
++    // loading or fade-in frame
++    const uint32_t settle = std::max (1, this->m_context.settings.render.maximumFPS) * 3;
++    bool any = false;
++    bool allPaused = true;
++
++    for (const auto& [name, viewport] : this->m_renderContext->getOutput ().getViewports ()) {
++	const bool pause = (all || wanted.contains (name)) && viewport->presentedFrames >= settle;
++
++	any = true;
++	allPaused = allPaused && pause;
++
++	if (pause == viewport->paused) {
++	    continue;
++	}
++
++	viewport->paused = pause;
++	this->m_renderContext->setPause (name, pause);
++
++	// nothing will ask a resumed output for a frame: draw one, which asks for the next
++	if (!pause && viewport->needsKick ()) {
++	    this->update (viewport);
++	}
++    }
++
++    return any && allPaused;
++}
++
+ void WallpaperApplication::update (Render::Drivers::Output::OutputViewport* viewport) {
+     // render the scene
+     m_renderContext->render (viewport);
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.h b/src/WallpaperEngine/Application/WallpaperApplication.h
-index 1d1302a9..1e2874b8 100644
+index 1d1302a9..5e08a5c1 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.h
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.h
-@@ -32,6 +32,8 @@ using namespace WallpaperEngine::Data::Model;
+@@ -1,6 +1,10 @@
+ #pragma once
+ 
++#include <array>
+ #include <chrono>
++#include <cstdint>
++#include <set>
++#include <string>
+ #include <random>
+ 
+ #include "WallpaperEngine/Application/ApplicationContext.h"
+@@ -32,6 +36,8 @@ using namespace WallpaperEngine::Data::Model;
  class WallpaperApplication {
  public:
      explicit WallpaperApplication (ApplicationContext& context);
@@ -228,6 +392,29 @@ index 1d1302a9..1e2874b8 100644
  
      /**
       * Prepares the application for rendering.
+@@ -152,6 +158,13 @@ private:
+ 
+     void initializePlaylists ();
+     void updatePlaylists ();
++    /** Re-reads --pause-file when it changed (inode, size or mtime) */
++    void readPauseFile ();
++    /**
++     * Pauses the outputs showing a fullscreen window or named in --pause-file and resumes the rest
++     * @return true when every output is paused
++     */
++    bool updatePausedOutputs ();
+     void advancePlaylist (
+ 	const std::string& screen, ActivePlaylist& playlist, const std::chrono::steady_clock::time_point& now
+     );
+@@ -181,6 +194,8 @@ private:
+     bool m_screenShotTaken = false;
+     uint32_t m_nextFrameScreenshot = 0;
+     std::chrono::steady_clock::time_point m_pauseStart {};
++    std::array<int64_t, 4> m_pauseFileStamp { -1, -1, -1, -1 };
++    std::set<std::string> m_filePausedOutputs {};
+     GLuint m_destinationFramebuffer = 0;
+ };
+ } // namespace WallpaperEngine::Application
 diff --git a/src/WallpaperEngine/Audio/AudioStream.cpp b/src/WallpaperEngine/Audio/AudioStream.cpp
 index 2df7b591..c5545c58 100644
 --- a/src/WallpaperEngine/Audio/AudioStream.cpp
@@ -1938,11 +2125,393 @@ index 79618e85..ebd08d8b 100644
  
  private:
      float m_width;
+diff --git a/src/WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.cpp b/src/WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.cpp
+index 8d70a7a6..91f77bdc 100644
+--- a/src/WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.cpp
++++ b/src/WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.cpp
+@@ -12,4 +12,11 @@ Application::ApplicationContext& FullScreenDetector::getApplicationContext () co
+ 
+ bool FullScreenDetector::anythingFullscreen () const { return false; }
+ 
++std::set<std::string> FullScreenDetector::fullscreenOutputs () const {
++    if (this->anythingFullscreen ()) {
++	return { "*" };
++    }
++    return {};
++}
++
+ void FullScreenDetector::reset () { }
+\ No newline at end of file
+diff --git a/src/WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.h b/src/WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.h
+index a7e29ca6..8e3ea09f 100644
+--- a/src/WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.h
++++ b/src/WallpaperEngine/Render/Drivers/Detectors/FullScreenDetector.h
+@@ -2,6 +2,9 @@
+ 
+ #include "WallpaperEngine/Application/ApplicationContext.h"
+ 
++#include <set>
++#include <string>
++
+ namespace WallpaperEngine::Render::Drivers::Detectors {
+ class FullScreenDetector {
+ public:
+@@ -12,6 +15,11 @@ public:
+      * @return If anything is fullscreen
+      */
+     [[nodiscard]] virtual bool anythingFullscreen () const;
++    /**
++     * @return Names of the outputs that show a fullscreen window ("*" = all of them, when the detector can't tell
++     * which output a window is on)
++     */
++    [[nodiscard]] virtual std::set<std::string> fullscreenOutputs () const;
+     /**
+      * Restarts the fullscreen detector, specially useful if there's any resources tied to the output driver
+      */
+diff --git a/src/WallpaperEngine/Render/Drivers/Detectors/WaylandFullScreenDetector.cpp b/src/WallpaperEngine/Render/Drivers/Detectors/WaylandFullScreenDetector.cpp
+index 1a63d00b..88af4010 100644
+--- a/src/WallpaperEngine/Render/Drivers/Detectors/WaylandFullScreenDetector.cpp
++++ b/src/WallpaperEngine/Render/Drivers/Detectors/WaylandFullScreenDetector.cpp
+@@ -4,7 +4,9 @@
+ #include "WallpaperEngine/Render/Drivers/VideoFactories.h"
+ #include "wlr-foreign-toplevel-management-unstable-v1-protocol.h"
+ #include <cstring>
++#include <set>
+ #include <string>
++#include <wayland-client.h>
+ #include <string_view>
+ 
+ namespace WallpaperEngine::Render::Drivers::Detectors {
+@@ -50,6 +52,8 @@ namespace {
+ 	bool currentActivated = false;
+ 	std::string appId {};
+ 	WallpaperEngine::Render::Drivers::Detectors::WaylandFullscreenDetectorCallbackData* const data;
++	/** Outputs the window is on (output_enter/output_leave) */
++	std::set<wl_output*> outputs {};
+     };
+ 
+     void toplevelHandleTitle (void*, struct zwlr_foreign_toplevel_handle_v1*, const char*) { }
+@@ -61,9 +65,13 @@ namespace {
+ 	}
+     }
+ 
+-    void toplevelHandleOutputEnter (void*, struct zwlr_foreign_toplevel_handle_v1*, struct wl_output*) { }
++    void toplevelHandleOutputEnter (void* data, struct zwlr_foreign_toplevel_handle_v1*, struct wl_output* output) {
++	static_cast<FullscreenState*> (data)->outputs.insert (output);
++    }
+ 
+-    void toplevelHandleOutputLeave (void*, struct zwlr_foreign_toplevel_handle_v1*, struct wl_output*) { }
++    void toplevelHandleOutputLeave (void* data, struct zwlr_foreign_toplevel_handle_v1*, struct wl_output* output) {
++	static_cast<FullscreenState*> (data)->outputs.erase (output);
++    }
+ 
+     void
+     toplevelHandleParent (void*, struct zwlr_foreign_toplevel_handle_v1*, struct zwlr_foreign_toplevel_handle_v1*) { }
+@@ -157,6 +165,7 @@ namespace {
+ 	    }
+ 	}
+ 
++	toplevel->data->toplevels->erase (toplevel);
+ 	zwlr_foreign_toplevel_handle_v1_destroy (handle);
+ 	delete toplevel;
+     }
+@@ -185,6 +194,7 @@ namespace {
+ 	    .appId = {},
+ 	    .data = cb,
+ 	};
++	cb->toplevels->insert (toplevel);
+ 	zwlr_foreign_toplevel_handle_v1_add_listener (handle, &toplevelHandleListener, toplevel);
+     }
+ 
+@@ -197,18 +207,39 @@ namespace {
+ 	.finished = handleFinished,
+     };
+ 
++    void outputGeometry (void*, wl_output*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t) { }
++    void outputMode (void*, wl_output*, uint32_t, int32_t, int32_t, int32_t) { }
++    void outputDone (void*, wl_output*) { }
++    void outputScale (void*, wl_output*, int32_t) { }
++    void outputDescription (void*, wl_output*, const char*) { }
++
++    void outputName (void* data, wl_output* output, const char* name) {
++	const auto names = static_cast<std::map<wl_output*, std::string>*> (data);
++	(*names)[output] = name ? name : "";
++    }
++
++    constexpr wl_output_listener outputListener = {
++	.geometry = outputGeometry,
++	.mode = outputMode,
++	.done = outputDone,
++	.scale = outputScale,
++	.name = outputName,
++	.description = outputDescription,
++    };
++
+ }; // anonymous namespace
+ 
+ void handleGlobal (void* data, struct wl_registry* registry, uint32_t name, const char* interface, uint32_t version) {
+     const auto detector = static_cast<WaylandFullScreenDetector*> (data);
+     if (strcmp (interface, zwlr_foreign_toplevel_manager_v1_interface.name) == 0) {
+-	detector->m_toplevelManager = static_cast<zwlr_foreign_toplevel_manager_v1*> (
+-	    wl_registry_bind (registry, name, &zwlr_foreign_toplevel_manager_v1_interface, 3)
+-	);
+-	if (detector->m_toplevelManager) {
+-	    zwlr_foreign_toplevel_manager_v1_add_listener (
+-		detector->m_toplevelManager, &toplevelManagerListener, &detector->m_callbackData
+-	    );
++	// bound later (bindToplevelManager), once the outputs are known
++	detector->m_toplevelManagerGlobal = name;
++    } else if (strcmp (interface, wl_output_interface.name) == 0 && version >= 4) {
++	// version 4 has the name event; older outputs are left out and their windows count as "every output"
++	const auto output = static_cast<wl_output*> (wl_registry_bind (registry, name, &wl_output_interface, 4));
++	if (output) {
++	    detector->m_outputNames[output] = "";
++	    wl_output_add_listener (output, &outputListener, &detector->m_outputNames);
+ 	}
+     }
+ }
+@@ -223,7 +254,13 @@ constexpr struct wl_registry_listener registryListener = {
+ };
+ 
+ WaylandFullScreenDetector::WaylandFullScreenDetector (Application::ApplicationContext& appContext) :
+-    FullScreenDetector (appContext), m_callbackData { .detector = this, .fullscreenCount = &m_fullscreenCount } {
++    FullScreenDetector (appContext),
++    m_callbackData {
++	.detector = this,
++	.fullscreenCount = &m_fullscreenCount,
++	.toplevels = &m_toplevels,
++	.outputNames = &m_outputNames,
++    } {
+     m_display = wl_display_connect (nullptr);
+     if (!m_display) {
+ 	sLog.exception ("Failed to query wayland display");
+@@ -231,7 +268,17 @@ WaylandFullScreenDetector::WaylandFullScreenDetector (Application::ApplicationCo
+ 
+     const auto registry = wl_display_get_registry (m_display);
+     wl_registry_add_listener (registry, &registryListener, this);
+-    wl_display_roundtrip (m_display); // load list of toplevels
++    wl_display_roundtrip (m_display); // load the globals: outputs and the toplevel manager
++    wl_display_roundtrip (m_display); // load the output names
++    if (m_toplevelManagerGlobal) {
++	m_toplevelManager = static_cast<zwlr_foreign_toplevel_manager_v1*> (
++	    wl_registry_bind (registry, m_toplevelManagerGlobal, &zwlr_foreign_toplevel_manager_v1_interface, 3)
++	);
++	if (m_toplevelManager) {
++	    zwlr_foreign_toplevel_manager_v1_add_listener (m_toplevelManager, &toplevelManagerListener, &m_callbackData);
++	    wl_display_roundtrip (m_display); // load list of toplevels
++	}
++    }
+     if (!m_toplevelManager) {
+ 	sLog.out ("Fullscreen detection not supported by your Wayland compositor");
+     } else {
+@@ -253,6 +300,33 @@ bool WaylandFullScreenDetector::anythingFullscreen () const {
+     return m_fullscreenCount > 0;
+ }
+ 
++std::set<std::string> WaylandFullScreenDetector::fullscreenOutputs () const {
++    std::set<std::string> result {};
++
++    if (!m_toplevelManager) {
++	return result;
++    }
++
++    wl_display_roundtrip (m_display);
++
++    for (const auto ptr : m_toplevels) {
++	const auto toplevel = static_cast<const FullscreenState*> (ptr);
++
++	if (!isCurrentlyRelevant (*toplevel)) {
++	    continue;
++	}
++	if (toplevel->outputs.empty ()) {
++	    result.insert ("*");
++	}
++	for (const auto output : toplevel->outputs) {
++	    const auto it = m_outputNames.find (output);
++	    result.insert (it == m_outputNames.end () || it->second.empty () ? "*" : it->second);
++	}
++    }
++
++    return result;
++}
++
+ void WaylandFullScreenDetector::reset () { }
+ 
+ __attribute__ ((constructor)) void registerWaylandFullscreenDetector () {
+diff --git a/src/WallpaperEngine/Render/Drivers/Detectors/WaylandFullScreenDetector.h b/src/WallpaperEngine/Render/Drivers/Detectors/WaylandFullScreenDetector.h
+index e70108a2..8351432a 100644
+--- a/src/WallpaperEngine/Render/Drivers/Detectors/WaylandFullScreenDetector.h
++++ b/src/WallpaperEngine/Render/Drivers/Detectors/WaylandFullScreenDetector.h
+@@ -6,8 +6,13 @@
+ 
+ #include "FullScreenDetector.h"
+ 
++#include <map>
++#include <set>
++#include <string>
++
+ struct wl_display;
+ struct wl_registry;
++struct wl_output;
+ struct zwlr_foreign_toplevel_manager_v1;
+ 
+ namespace WallpaperEngine::Render::Drivers::Detectors {
+@@ -17,6 +22,10 @@ class WaylandFullScreenDetector;
+ struct WaylandFullscreenDetectorCallbackData {
+     WaylandFullScreenDetector* detector;
+     uint32_t* fullscreenCount;
++    /** Every toplevel the compositor told us about (FullscreenState*, opaque here) */
++    std::set<void*>* toplevels;
++    /** Names of the wl_outputs bound on this connection, for the toplevels' output_enter events */
++    std::map<wl_output*, std::string>* outputNames;
+ };
+ 
+ class WaylandFullScreenDetector final : public FullScreenDetector {
+@@ -25,6 +34,7 @@ public:
+     ~WaylandFullScreenDetector () override;
+ 
+     [[nodiscard]] bool anythingFullscreen () const override;
++    [[nodiscard]] std::set<std::string> fullscreenOutputs () const override;
+     void reset () override;
+ 
+ private:
+@@ -32,6 +42,10 @@ private:
+     zwlr_foreign_toplevel_manager_v1* m_toplevelManager = nullptr;
+ 
+     uint32_t m_fullscreenCount = 0;
++    /** The toplevel manager global, bound only after the outputs so output_enter events can name them */
++    uint32_t m_toplevelManagerGlobal = 0;
++    std::set<void*> m_toplevels {};
++    std::map<wl_output*, std::string> m_outputNames {};
+ 
+     WaylandFullscreenDetectorCallbackData m_callbackData {};
+ 
+diff --git a/src/WallpaperEngine/Render/Drivers/GLFWOpenGLDriver.cpp b/src/WallpaperEngine/Render/Drivers/GLFWOpenGLDriver.cpp
+index 01063d9f..c39b2a1c 100644
+--- a/src/WallpaperEngine/Render/Drivers/GLFWOpenGLDriver.cpp
++++ b/src/WallpaperEngine/Render/Drivers/GLFWOpenGLDriver.cpp
+@@ -115,6 +115,9 @@ void GLFWOpenGLDriver::dispatchEventQueue () {
+     glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+ 
+     for (const auto& [screen, viewport] : this->m_output->getViewports ()) {
++	if (viewport->paused) {
++	    continue;
++	}
+ 	this->getApp ().update (viewport);
+     }
+ 
+diff --git a/src/WallpaperEngine/Render/Drivers/Output/OutputViewport.h b/src/WallpaperEngine/Render/Drivers/Output/OutputViewport.h
+index 5e90115c..5f6c36ba 100644
+--- a/src/WallpaperEngine/Render/Drivers/Output/OutputViewport.h
++++ b/src/WallpaperEngine/Render/Drivers/Output/OutputViewport.h
+@@ -2,6 +2,7 @@
+ 
+ #include <glm/vec2.hpp>
+ #include <glm/vec4.hpp>
++#include <cstdint>
+ #include <string>
+ 
+ namespace WallpaperEngine::Render::Drivers::Output {
+@@ -20,6 +21,17 @@ public:
+     /** Whether this viewport is single in the framebuffer or shares space with more viewports */
+     bool single;
+ 
++    /** Paused outputs keep their last frame and are not redrawn (WallpaperApplication::updatePausedOutputs) */
++    bool paused = false;
++    /** Frames shown so far; an output is only paused after a few seconds, so it never freezes on a loading frame */
++    uint32_t presentedFrames = 0;
++
++    /**
++     * @return true if this viewport waits for its driver to ask for a frame and none is coming (it must be redrawn by
++     * hand after a pause); drivers that redraw every viewport each loop return false
++     */
++    [[nodiscard]] virtual bool needsKick () const { return false; }
++
+     /**
+      * Activates output's context for drawing
+      */
+diff --git a/src/WallpaperEngine/Render/Drivers/Output/WaylandOutputViewport.cpp b/src/WallpaperEngine/Render/Drivers/Output/WaylandOutputViewport.cpp
+index 7037cfd4..7065d3c7 100644
+--- a/src/WallpaperEngine/Render/Drivers/Output/WaylandOutputViewport.cpp
++++ b/src/WallpaperEngine/Render/Drivers/Output/WaylandOutputViewport.cpp
+@@ -97,6 +97,11 @@ static void surfaceFrameCallback (void* data, struct wl_callback* cb, uint32_t t
+     wl_callback_destroy (cb);
+ 
+     viewport->frameCallback = nullptr;
++    // a paused output keeps its last frame and asks for no new one, so it stops waking the GPU and the compositor;
++    // WallpaperApplication renders it by hand when it resumes (needsKick)
++    if (viewport->paused) {
++	return;
++    }
+     viewport->rendering = true;
+     viewport->getDriver ()->getApp ().update (viewport);
+     viewport->rendering = false;
+diff --git a/src/WallpaperEngine/Render/Drivers/Output/WaylandOutputViewport.h b/src/WallpaperEngine/Render/Drivers/Output/WaylandOutputViewport.h
+index 909b327d..5f4723cb 100644
+--- a/src/WallpaperEngine/Render/Drivers/Output/WaylandOutputViewport.h
++++ b/src/WallpaperEngine/Render/Drivers/Output/WaylandOutputViewport.h
+@@ -56,6 +56,9 @@ namespace Output {
+ 	bool hasXdgLogicalPosition = false;
+ 	zxdg_output_v1* xdgOutput = nullptr;
+ 
++	/** No frame callback outstanding: nothing will redraw this output until it is rendered by hand */
++	[[nodiscard]] bool needsKick () const override { return callbackInitialized && frameCallback == nullptr; }
++
+ 	void setupLS ();
+ 	void setupXdgOutput (zxdg_output_manager_v1* manager);
+ 
+diff --git a/src/WallpaperEngine/Render/Drivers/VideoDriver.cpp b/src/WallpaperEngine/Render/Drivers/VideoDriver.cpp
+index 573ce775..36002e7c 100644
+--- a/src/WallpaperEngine/Render/Drivers/VideoDriver.cpp
++++ b/src/WallpaperEngine/Render/Drivers/VideoDriver.cpp
+@@ -1,5 +1,7 @@
+ #include "VideoDriver.h"
+ 
++#include <unistd.h>
++
+ using namespace WallpaperEngine::Input;
+ using namespace WallpaperEngine::Render::Drivers;
+ 
+@@ -8,4 +10,6 @@ VideoDriver::VideoDriver (WallpaperApplication& app, MouseInput& mouseInput) :
+ 
+ WallpaperApplication& VideoDriver::getApp () const { return this->m_app; }
+ 
+-InputContext& VideoDriver::getInputContext () { return this->m_inputContext; }
+\ No newline at end of file
++InputContext& VideoDriver::getInputContext () { return this->m_inputContext; }
++
++void VideoDriver::idle (const int milliseconds) { usleep (milliseconds * 1000); }
+\ No newline at end of file
+diff --git a/src/WallpaperEngine/Render/Drivers/VideoDriver.h b/src/WallpaperEngine/Render/Drivers/VideoDriver.h
+index 505d18e7..0c9a2651 100644
+--- a/src/WallpaperEngine/Render/Drivers/VideoDriver.h
++++ b/src/WallpaperEngine/Render/Drivers/VideoDriver.h
+@@ -71,6 +71,11 @@ public:
+      * Process events on the driver and renders a frame
+      */
+     virtual void dispatchEventQueue () = 0;
++    /**
++     * Waits up to the given time while nothing is drawn (every output paused), handling the window system's events
++     * so its connection never backs up. The default just sleeps.
++     */
++    virtual void idle (int milliseconds);
+     /**
+      * @return The app that owns this driver
+      */
 diff --git a/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.cpp b/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.cpp
-index e4b722d9..8e7174b6 100644
+index e4b722d9..ce5902da 100644
 --- a/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.cpp
 +++ b/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.cpp
-@@ -29,6 +29,9 @@ static void handlePointerEnter (
+@@ -17,6 +17,8 @@ extern "C" {
+ #undef static
+ 
+ #include <algorithm>
++#include <cerrno>
++#include <poll.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+@@ -29,6 +31,9 @@ static void handlePointerEnter (
      const auto driver = static_cast<WaylandOpenGLDriver*> (data);
      const auto viewport = driver->surfaceToViewport (surface);
      driver->viewportInFocus = viewport;
@@ -1952,7 +2521,7 @@ index e4b722d9..8e7174b6 100644
      wl_surface_set_buffer_scale (viewport->cursorSurface, viewport->scale);
      wl_surface_attach (viewport->cursorSurface, wl_cursor_image_get_buffer (viewport->pointer->images[0]), 0, 0);
      wl_pointer_set_cursor (
-@@ -38,8 +41,25 @@ static void handlePointerEnter (
+@@ -38,8 +43,25 @@ static void handlePointerEnter (
      wl_surface_commit (viewport->cursorSurface);
  }
  
@@ -1979,6 +2548,76 @@ index e4b722d9..8e7174b6 100644
  
  static void handlePointerAxis (void* data, wl_pointer* wl_pointer, uint32_t time, uint32_t axis, wl_fixed_t value) { }
  
+@@ -414,9 +436,9 @@ void WaylandOpenGLDriver::dispatchEventQueue () {
+     // get the start time of the frame
+     startTime = this->getRenderTime ();
+ 
+-    if (wl_display_dispatch (m_waylandContext.display) == -1) {
+-	m_requestedExit = true;
+-    }
++    // wait for an event (normally a frame callback) at most 250 ms: with some outputs paused nothing may come, and the
++    // application must still get to re-read what is paused
++    this->waitAndDispatch (250);
+ 
+     m_frameCounter++;
+ 
+@@ -438,6 +460,42 @@ float WaylandOpenGLDriver::getRenderTime () const {
+ 	/ 1000000.0;
+ }
+ 
++void WaylandOpenGLDriver::waitAndDispatch (const int milliseconds) {
++    wl_display* display = m_waylandContext.display;
++
++    if (wl_display_prepare_read (display) != 0) {
++	// events already queued: handle them without waiting
++	if (wl_display_dispatch_pending (display) == -1) {
++	    m_requestedExit = true;
++	}
++	return;
++    }
++
++    wl_display_flush (display);
++
++    pollfd pfd { .fd = wl_display_get_fd (display), .events = POLLIN, .revents = 0 };
++    const int ready = poll (&pfd, 1, milliseconds);
++
++    if (ready > 0 && (pfd.revents & POLLIN)) {
++	if (wl_display_read_events (display) == -1) {
++	    m_requestedExit = true;
++	    return;
++	}
++    } else {
++	wl_display_cancel_read (display);
++	if ((ready < 0 && errno != EINTR) || (pfd.revents & (POLLERR | POLLHUP))) {
++	    m_requestedExit = true;
++	    return;
++	}
++    }
++
++    if (wl_display_dispatch_pending (display) == -1) {
++	m_requestedExit = true;
++    }
++}
++
++void WaylandOpenGLDriver::idle (const int milliseconds) { this->waitAndDispatch (milliseconds); }
++
+ bool WaylandOpenGLDriver::closeRequested () { return this->m_requestedExit; }
+ 
+ void WaylandOpenGLDriver::resizeWindow (glm::ivec2 size) { }
+diff --git a/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.h b/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.h
+index a42a59f0..56984f35 100644
+--- a/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.h
++++ b/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.h
+@@ -71,6 +71,9 @@ public:
+     glm::ivec2 getFramebufferSize () const override;
+     uint32_t getFrameCounter () const override;
+     void dispatchEventQueue () override;
++    void idle (int milliseconds) override;
++    /** Reads and handles Wayland events, waiting for them at most the given time */
++    void waitAndDispatch (int milliseconds);
+     [[nodiscard]] void* getProcAddress (const char* name) const override;
+ 
+     void onLayerClose (Output::WaylandOutputViewport*);
 diff --git a/src/WallpaperEngine/Render/Objects/CImage.cpp b/src/WallpaperEngine/Render/Objects/CImage.cpp
 index 470e2950..ecdf8779 100644
 --- a/src/WallpaperEngine/Render/Objects/CImage.cpp
@@ -4483,6 +5122,44 @@ index 00000000..87b80956
 +    bool m_posed = false;
 +};
 +} // namespace WallpaperEngine::Render::Objects
+diff --git a/src/WallpaperEngine/Render/RenderContext.cpp b/src/WallpaperEngine/Render/RenderContext.cpp
+index af0112ea..8502426a 100644
+--- a/src/WallpaperEngine/Render/RenderContext.cpp
++++ b/src/WallpaperEngine/Render/RenderContext.cpp
+@@ -37,6 +37,7 @@ void RenderContext::render (Drivers::Output::OutputViewport* viewport) {
+ #endif /* DEBUG */
+ 
+     viewport->swapOutput ();
++    viewport->presentedFrames++;
+ }
+ 
+ void RenderContext::setWallpaper (const std::string& display, std::shared_ptr<CWallpaper> wallpaper) {
+@@ -50,6 +51,12 @@ void RenderContext::setPause (const bool newState) const {
+     }
+ }
+ 
++void RenderContext::setPause (const std::string& display, const bool newState) const {
++    if (const auto ref = this->m_wallpapers.find (display); ref != this->m_wallpapers.end ()) {
++	ref->second->setPause (newState);
++    }
++}
++
+ Input::InputContext& RenderContext::getInputContext () const { return this->m_driver.getInputContext (); }
+ 
+ const WallpaperApplication& RenderContext::getApp () const { return this->m_app; }
+diff --git a/src/WallpaperEngine/Render/RenderContext.h b/src/WallpaperEngine/Render/RenderContext.h
+index 798e924b..8af79b1d 100644
+--- a/src/WallpaperEngine/Render/RenderContext.h
++++ b/src/WallpaperEngine/Render/RenderContext.h
+@@ -40,6 +40,8 @@ namespace Render {
+ 	void render (Drivers::Output::OutputViewport* viewport);
+ 	void setWallpaper (const std::string& display, std::shared_ptr<CWallpaper> wallpaper);
+ 	void setPause (bool newState) const;
++	/** Pauses (or resumes) the wallpaper of one output only */
++	void setPause (const std::string& display, bool newState) const;
+ 	[[nodiscard]] Input::InputContext& getInputContext () const;
+ 	[[nodiscard]] const WallpaperApplication& getApp () const;
+ 	[[nodiscard]] const Drivers::VideoDriver& getDriver () const;
 diff --git a/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp b/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp
 index dd4f4d45..0b2965f3 100644
 --- a/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp

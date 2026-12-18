@@ -3,7 +3,29 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-16, round 24: startup speed, pkgrel 24 INSTALLED and user-confirmed)
+## START HERE (2026-12-18, round 25: per-output pause, pkgrel 25 INSTALLED, end-to-end test passed)
+- Why: user saw ~40% GPU "utilisation" for a simple scene. Measured with hwmon power1_average (gpu_busy_percent is
+  inflated at low clocks): idle desktop 22 W, live wallpaper 2 engines @30 fps 37 W, @20 fps 31 W, one process for
+  both screens @20 fps 32 W. The cost is GPU wakeups, not drawing. So: fewer frames, or none when nobody sees them.
+- Engine (pkgrel 25):
+  - --pause-file <path>: outputs listed (one per line, * = all) pause; re-read on inode/size/mtime change
+    (WallpaperApplication::readPauseFile/updatePausedOutputs). An output only pauses after 3 s of frames.
+  - Fullscreen pause is per output now: FullScreenDetector::fullscreenOutputs (); the Wayland detector binds
+    wl_output v4 for names BEFORE the toplevel manager, tracks output_enter/leave; unknown output -> "*".
+  - Paused Wayland viewports drop their frame callback and request none (OutputViewport::paused, needsKick);
+    a resumed one is rendered by hand once. GLFW loop skips paused viewports.
+  - Event loop: wl_display_dispatch replaced by WaylandOpenGLDriver::waitAndDispatch (poll, 250 ms max), and the
+    all-paused branch calls VideoDriver::idle (250) (was usleep(250) = 250 us + a roundtrip each: CPU spin during
+    fullscreen games, and no event reading while paused).
+  - Tested (dev + pkg/): file pause per output, *, removal, resume at same rate; fullscreen on DP-1 pauses only DP-1;
+    P5 + 2787880248 screenshots identical to pkgrel 24 (same error counts).
+- Shell (Ricelin, not committed): wallpaper.sh groups outputs with identical flags into one process, per-wallpaper
+  fps (items[path].fps), adds --pause-file $XDG_RUNTIME_DIR/ricelin-wallpaper-paused when the installed lib has the
+  string. Pill Singletons/WallCover.qml writes that file (monitors >= 90% covered by visible windows; toggle
+  "Pause when covered" in Live > Performance, WallEngine pauseCovered). Qt V4 has no Array.flatMap.
+- Next: user installs pkgrel 25, then `wallpaper.sh media` respawns with --pause-file; check end to end.
+
+## Previous START HERE (2026-12-16, round 24: startup speed, pkgrel 24 INSTALLED and user-confirmed)
 - Persona 5 (2955378002) took ~11 s to its first frame. Sampled with eu-stack (launch through a tiny python
   prctl(PR_SET_PTRACER_ANY) wrapper, ptrace_scope is 1): ~half the time was std::regex in
   ShaderUnit::applyLinkedVaryingCompatibility / applyFragmentTexCoordCompatibility (upstream code, run on every
