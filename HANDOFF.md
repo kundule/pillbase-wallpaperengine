@@ -825,3 +825,7 @@ Burn-in care for the user's OLED, in `~/.config/quickshell/pill/` (user-owned, e
   OSD (`pill.mode === "osd"`, kind "track"). Pill.qml now exposes `osdKind`; `pillBusy` in shell.qml exempts the
   automatic OSDs (track, battery) under the same "Notifications reveal the pill" setting. Volume/brightness/
   workspace OSDs (user actions) still reveal it. Quickshell reloaded cleanly; not yet seen on a real track change.
+
+- Added 2026-12-20: per-monitor auto-hide. `Flags.pillHideOn` (output name, "" = all screens; a disconnected name
+  counts as all). shell.qml overlay `hideHere` gates the timer, `autoHidden` and the pill input region. Settings >
+  Pill > Behaviour > Auto-hide > "Hide on" (shown only with 2+ screens). Reloaded clean; user still to try it.
