@@ -218,7 +218,7 @@ index 6a73fe92..620981fd 100644
              .take = false,
              .delay = 5,
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..148188b2 100644
+index c9107afc..d8d49701 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
 @@ -25,6 +25,10 @@
@@ -335,7 +335,7 @@ index c9107afc..148188b2 100644
      SDL_Quit ();
  }
  
-@@ -969,6 +1012,76 @@ void WallpaperApplication::show () {
+@@ -969,14 +1012,91 @@ void WallpaperApplication::show () {
      cleanup ();
  }
  
@@ -412,6 +412,22 @@ index c9107afc..148188b2 100644
  void WallpaperApplication::update (Render::Drivers::Output::OutputViewport* viewport) {
      // render the scene
      m_renderContext->render (viewport);
+ }
+ 
+ void WallpaperApplication::signal (int signal) {
+-    sLog.out ("Stop requested by signal ", signal);
++    // write () and no sLog: the signal can land inside malloc, where logging would wait for its own thread forever
++    char text[] = "Stop requested by signal 00\n";
++    text[sizeof (text) - 4] = static_cast<char> ('0' + signal / 10 % 10);
++    text[sizeof (text) - 3] = static_cast<char> ('0' + signal % 10);
++    [[maybe_unused]] const ssize_t written = write (STDOUT_FILENO, text, sizeof (text) - 1);
++
+     this->m_context.state.general.keepRunning = false;
++    // whatever the main thread is stuck in: SIGALRM ends the process if it has not finished by then
++    alarm (5);
+ }
+ 
+ const std::map<std::string, ProjectUniquePtr>& WallpaperApplication::getBackgrounds () const {
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.h b/src/WallpaperEngine/Application/WallpaperApplication.h
 index 1d1302a9..5e08a5c1 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.h
@@ -7053,10 +7069,10 @@ index 0485a03c..2f42197c 100644
      /** The callback to de-register media events */
      std::function<void ()> m_mediaCallback;
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
-index ab63d78e..4e021a3d 100644
+index ab63d78e..668de43a 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
-@@ -11,6 +11,11 @@
+@@ -11,7 +11,13 @@
  #include "WallpaperEngine/Data/Model/Wallpaper.h"
  #include "WallpaperEngine/Data/Parsers/ObjectParser.h"
  
@@ -7066,9 +7082,11 @@ index ab63d78e..4e021a3d 100644
 +#include <cstdlib>
 +#include <fstream>
  #include <ranges>
++#include <utility>
  
  extern float g_Time;
-@@ -283,6 +288,13 @@ void CScene::addObjectToRenderOrder (const Object& object) {
+ extern float g_TimeLast;
+@@ -283,6 +289,13 @@ void CScene::addObjectToRenderOrder (const Object& object) {
  	auto depIt = std::ranges::find_if (this->getScene ().objects, [&dep] (const auto& o) { return o->id == dep; });
  
  	if (depIt != this->getScene ().objects.end ()) {
@@ -7082,7 +7100,7 @@ index ab63d78e..4e021a3d 100644
  	    this->addObjectToRenderOrder (**depIt);
  	} else {
  	    sLog.error ("Cannot find dependency ", dep, " for object ", object.id);
-@@ -318,11 +330,19 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
+@@ -318,11 +331,19 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
  	const glm::vec2 centeredMouse = this->m_mousePosition - glm::vec2 (0.5f, 0.5f);
  	this->m_parallaxDisplacement
  	    = glm::mix (this->m_parallaxDisplacement, (centeredMouse * amount) * influence, delay);
@@ -7102,7 +7120,7 @@ index ab63d78e..4e021a3d 100644
      // update main textures for images
      for (const auto& cur : this->m_objectsByRenderOrder) {
  	if (!cur->is<Objects::CImage> ()) {
-@@ -361,11 +381,22 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
+@@ -361,11 +382,22 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
  	if (std::ranges::find (debug.skipObjects, cur->getId ()) != debug.skipObjects.end ()) {
  	    continue;
  	}
@@ -7125,7 +7143,7 @@ index ab63d78e..4e021a3d 100644
  void CScene::updateMouse (const glm::ivec4& viewport) {
      // update virtual mouse position first
      const glm::dvec2 position = this->getContext ().getInputContext ().getMouseInput ().position ();
-@@ -393,6 +424,49 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
+@@ -393,6 +425,49 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
  
      this->m_mousePosition.x = this->m_mousePositionNormalized.x;
      this->m_mousePosition.y = uvs.vstart + mouseY * (uvs.vend - uvs.vstart);
@@ -7175,7 +7193,7 @@ index ab63d78e..4e021a3d 100644
  }
  
  const Scene& CScene::getScene () const { return *this->getWallpaperData ().as<Scene> (); }
-@@ -425,7 +499,187 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
+@@ -425,7 +500,228 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
  
  const std::vector<CObject*>& CScene::getObjectsByRenderOrder () const { return this->m_objectsByRenderOrder; }
  
@@ -7222,6 +7240,19 @@ index ab63d78e..4e021a3d 100644
 +CObject* CScene::createRuntimeLayer (JSON config) {
 +    if (!config.is_object ()) {
 +	return nullptr;
++    }
++
++    if (this->m_liveRuntimeLayers >= kMaxRuntimeLayers) {
++	this->logRuntimeLayerLimit ();
++	return nullptr;
++    }
++
++    // a scene can have picked an id from up here itself, and two layers must not share one
++    while (this->m_objects.contains (this->m_nextRuntimeId)
++	   || std::ranges::any_of (this->getScene ().objects, [this] (const auto& o) {
++		  return o->id == this->m_nextRuntimeId;
++	      })) {
++	this->m_nextRuntimeId++;
 +    }
 +
 +    const int id = this->m_nextRuntimeId++;
@@ -7287,11 +7318,31 @@ index ab63d78e..4e021a3d 100644
 +	return this->placeRuntimeLayer (object);
 +    }
 +
-+    object = this->dispatchObjectType (*data);
-+
-+    if (object == nullptr) {
++    // destroyed layers stay in memory until the scene goes, so building new ones forever has to slow down
++    if (this->m_runtimeObjectData.size () >= kMaxRuntimeLayersBuilt + static_cast<size_t> (g_Time)) {
++	this->logRuntimeLayerLimit ();
 +	return nullptr;
 +    }
++
++    const size_t scripts = this->m_scriptEngine->getQueuedCount ();
++    const int64_t started = this->m_scriptEngine->buildClock ();
++
++    try {
++	object = this->dispatchObjectType (*data);
++    } catch (const std::exception& e) {
++	// must not reach QuickJS, which called us
++	sLog.error ("createLayer: cannot build layer: ", e.what ());
++    }
++
++    if (object == nullptr) {
++	// the layer's scripts have run: what they left behind (scriptProperties) still points at the data
++	if (this->m_scriptEngine->getQueuedCount () != scripts) {
++	    this->m_runtimeObjectData.push_back (std::move (data));
++	}
++	return nullptr;
++    }
++
++    this->m_scriptEngine->extendBudget (this->m_scriptEngine->buildClock () - started);
 +
 +    this->m_objects.emplace (id, object);
 +    this->m_runtimeObjectData.push_back (std::move (data));
@@ -7302,7 +7353,14 @@ index ab63d78e..4e021a3d 100644
 +    return this->placeRuntimeLayer (object);
 +}
 +
++void CScene::logRuntimeLayerLimit () {
++    if (!std::exchange (this->m_runtimeLayerLimitLogged, true)) {
++	sLog.error ("createLayer: too many layers created by scripts (", this->m_liveRuntimeLayers, " in use)");
++    }
++}
++
 +CObject* CScene::placeRuntimeLayer (CObject* object) {
++    this->m_liveRuntimeLayers++;
 +
 +    // drawn on top of the scene, below the bloom pass (which has to stay last)
 +    auto position = this->m_objectsByRenderOrder.end ();
@@ -7352,6 +7410,7 @@ index ab63d78e..4e021a3d 100644
 +    }
 +
 +    std::erase (this->m_objectsByRenderOrder, object->second);
++    this->m_liveRuntimeLayers--;
 +
 +    if (object->second->is<Objects::CSound> ()) {
 +	object->second->as<Objects::CSound> ()->release ();
@@ -7364,7 +7423,7 @@ index ab63d78e..4e021a3d 100644
 +    return true;
 +}
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.h b/src/WallpaperEngine/Render/Wallpapers/CScene.h
-index 9e12f3f2..7ba727c6 100644
+index 9e12f3f2..3cfcc007 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.h
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.h
 @@ -2,6 +2,7 @@
@@ -7424,12 +7483,19 @@ index 9e12f3f2..7ba727c6 100644
      void renderFrame (const glm::ivec4& viewport) override;
      void updateMouse (const glm::ivec4& viewport);
  
-@@ -61,12 +98,25 @@ private:
+@@ -61,12 +98,32 @@ private:
      ObjectUniquePtr m_bloomObjectData;
      CObject* m_bloomObject = nullptr;
      std::map<int, CObject*> m_objects = {};
 +    /** data of the layers scripts created; declared before m_objects' users so it outlives them */
 +    std::vector<ObjectUniquePtr> m_runtimeObjectData = {};
++    /** script-created layers in use at a time; TLOU2's visualizer makes 64 */
++    static constexpr size_t kMaxRuntimeLayers = 1000;
++    /** ... and built in total, plus one per second of runtime: a scene may go on making new sound layers for days */
++    static constexpr size_t kMaxRuntimeLayersBuilt = 5000;
++    size_t m_liveRuntimeLayers = 0;
++    bool m_runtimeLayerLimitLogged = false;
++    void logRuntimeLayerLimit ();
 +    /** ids for script-created layers, far above anything an editor hands out */
 +    int m_nextRuntimeId = 1000000000;
 +    /**
@@ -7503,13 +7569,14 @@ index f27fd506..13e32433 100644
      int m_width = 16;
      int m_height = 17;
 diff --git a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
-index ced542bd..ce24af0c 100644
+index ced542bd..612364e8 100644
 --- a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
 +++ b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
-@@ -1,8 +1,11 @@
+@@ -1,8 +1,12 @@
  #include "ScriptableObjectAdapter.h"
  
 +#include <cstring>
++#include <memory>
  #include <utility>
  
  #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
@@ -7518,8 +7585,34 @@ index ced542bd..ce24af0c 100644
  #include "WallpaperEngine/Scripting/ScriptEngine.h"
  #include "WallpaperEngine/Scripting/ScriptableObject.h"
  
-@@ -20,13 +23,19 @@ struct OpaqueScriptableObjectAdapter {
+@@ -10,25 +14,43 @@ using namespace WallpaperEngine::Data::Model;
+ using namespace WallpaperEngine::Data::Utils;
+ using namespace WallpaperEngine::Scripting::Adapters;
  
+-#define SCRIPTABLE_OPAQUE_MAGIC 0xdeadbeef
+-
+ struct OpaqueScriptableObjectAdapter {
+-    unsigned int magic;
+     ScriptableObjectAdapter& adapter;
+-    WallpaperEngine::Scripting::ScriptableObject& object;
++    /** points at the layer until it is deleted, then at nullptr: scripts can keep a layer object longer than that */
++    std::shared_ptr<WallpaperEngine::Scripting::ScriptableObject*> object;
+ };
+ 
++/** the container of a layer object whose layer still exists, or nullptr with a TypeError pending */
++static OpaqueScriptableObjectAdapter* layer_opaque (JSContext* ctx, JSValueConst value) {
++    auto* container = static_cast<OpaqueScriptableObjectAdapter*> (
++	JS_GetOpaque2 (ctx, value, WallpaperEngine::Scripting::ScriptEngine::from (ctx).getClassIds ().object)
++    );
++
++    if (container != nullptr && *container->object == nullptr) {
++	JS_ThrowTypeError (ctx, "this layer no longer exists");
++	return nullptr;
++    }
++
++    return container;
++}
++
  void scriptableobject_finalizer (JSRuntime* rt, JSValueConst val);
  
 +/**
@@ -7529,24 +7622,29 @@ index ced542bd..ce24af0c 100644
 + * empty object: `thisLayer.visible = ...` did nothing and `thisLayer.origin.x` threw.
 + */
  JSValue scriptableobject_property_get (JSContext* ctx, JSValueConst obj_val, JSAtom atom, JSValueConst receiver) {
-     JSClassID classId = 0;
+-    JSClassID classId = 0;
+-
+-    auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetAnyOpaque (obj_val, &classId));
++    auto* container = layer_opaque (ctx, obj_val);
  
-     auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetAnyOpaque (obj_val, &classId));
- 
-     if (!container || container->magic != SCRIPTABLE_OPAQUE_MAGIC) {
--	return JS_EXCEPTION;
-+	return JS_ThrowTypeError (ctx, "not a layer");
+-    if (!container || container->magic != SCRIPTABLE_OPAQUE_MAGIC) {
++    if (container == nullptr) {
+ 	return JS_EXCEPTION;
      }
  
++    auto& object = **container->object;
++
      const char* name = JS_AtomToCString (ctx, atom);
-@@ -37,14 +46,54 @@ JSValue scriptableobject_property_get (JSContext* ctx, JSValueConst obj_val, JSA
+ 
+     if (name == nullptr) {
+@@ -37,38 +59,97 @@ JSValue scriptableobject_property_get (JSContext* ctx, JSValueConst obj_val, JSA
  
      ScopeGuard guard ([=] { JS_FreeCString (ctx, name); });
  
 -    try {
 -	// find the property inside, otherwise return undefined
 -	auto& property = container->object.getProperty (name);
-+    const auto& properties = container->object.getProperties ();
++    const auto& properties = object.getProperties ();
 +
 +    if (const auto it = properties.find (name); it != properties.end ()) {
 +	// a copy, as in Wallpaper Engine: `init = layer.scale; ...; layer.scale = new Vec3 (init.x + p, ...)` must not
@@ -7556,11 +7654,11 @@ index ced542bd..ce24af0c 100644
 +
 +    // read-only identity of the layer (scripts filter enumerateLayers () by name)
 +    if (strcmp (name, "name") == 0) {
-+	return JS_NewString (ctx, container->object.getObject ().name.c_str ());
++	return JS_NewString (ctx, object.getObject ().name.c_str ());
 +    }
 +
 +    if (strcmp (name, "id") == 0) {
-+	return JS_NewInt32 (ctx, container->object.getId ());
++	return JS_NewInt32 (ctx, object.getId ());
 +    }
 +
 +    // the layer's texture animation: builtins.js __makeTextureAnimation wraps __textureAnimationOp
@@ -7600,14 +7698,30 @@ index ced542bd..ce24af0c 100644
  }
  
  int scriptableobject_property_set (
-@@ -64,11 +113,30 @@ int scriptableobject_property_set (
+     JSContext* ctx, JSValueConst obj_val, JSAtom atom, JSValueConst val, JSValueConst receiver, int flags
+ ) {
+-    JSClassID classId = 0;
++    auto* container = layer_opaque (ctx, obj_val);
+ 
+-    auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetAnyOpaque (obj_val, &classId));
+-
+-    if (!container || container->magic != SCRIPTABLE_OPAQUE_MAGIC) {
++    if (container == nullptr) {
+ 	return -1;
+     }
+ 
++    auto& object = **container->object;
++
+     const char* name = JS_AtomToCString (ctx, atom);
+ 
+     if (name == nullptr) {
  	return -1;
      }
  
 -    return 0;
 +    ScopeGuard guard ([=] { JS_FreeCString (ctx, name); });
 +
-+    const auto& properties = container->object.getProperties ();
++    const auto& properties = object.getProperties ();
 +
 +    if (const auto it = properties.find (name); it != properties.end ()) {
 +	try {
@@ -7632,12 +7746,38 @@ index ced542bd..ce24af0c 100644
      this->registerType (
  	{
  	    .class_name = m_name.c_str (),
-@@ -102,4 +170,144 @@ void scriptableobject_finalizer (JSRuntime* rt, JSValueConst val) {
+@@ -76,30 +157,177 @@ ScriptableObjectAdapter::ScriptableObjectAdapter (ScriptEngine& engine, std::str
+ 	    .exotic = &m_exoticMethods,
+ 	}
+     );
++    this->m_engine.getClassIds ().object = this->m_classId;
+ }
  
- JSValue ScriptableObjectAdapter::instantiate (DynamicValue& value) {
-     throw std::runtime_error ("Cannot create a ScriptableObject instance from a DynamicValue");
--}
-\ No newline at end of file
+ JSValue ScriptableObjectAdapter::instantiate (ScriptableObject& object) {
+     JSValue result = this->ObjectAdapter::instantiate (object);
++
++    if (JS_IsException (result)) {
++	return result;
++    }
++
+     JS_SetOpaque (
+ 	result,
+-	new OpaqueScriptableObjectAdapter { .magic = SCRIPTABLE_OPAQUE_MAGIC, .adapter = *this, .object = object }
++	new OpaqueScriptableObjectAdapter { .adapter = *this, .object = object.getScriptHandle () }
+     );
+ 
+     return result;
+ }
+ 
+ void scriptableobject_finalizer (JSRuntime* rt, JSValueConst val) {
+-    JSClassID classId = 0;
++    delete static_cast<OpaqueScriptableObjectAdapter*> (
++	JS_GetOpaque (val, WallpaperEngine::Scripting::ScriptEngine::from (rt).getClassIds ().object)
++    );
++}
++
++JSValue ScriptableObjectAdapter::instantiate (DynamicValue& value) {
++    throw std::runtime_error ("Cannot create a ScriptableObject instance from a DynamicValue");
 +}
 +
 +/**
@@ -7651,12 +7791,11 @@ index ced542bd..ce24af0c 100644
 +    if (argc < 2) {
 +	return JS_ThrowTypeError (ctx, "__textureAnimationOp: layer and op expected");
 +    }
-+
-+    JSClassID classId = 0;
-+    auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetAnyOpaque (argv[0], &classId));
-+    auto* renderable = (container != nullptr && container->magic == SCRIPTABLE_OPAQUE_MAGIC)
-+	? dynamic_cast<WallpaperEngine::Render::Objects::CRenderable*> (&container->object)
-+	: nullptr;
+ 
+-    const auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetAnyOpaque (val, &classId));
++    if (layer_opaque (ctx, argv[0]) == nullptr) {
++	return JS_EXCEPTION;
++    }
 +
 +    const char* op = JS_ToCString (ctx, argv[1]);
 +
@@ -7672,6 +7811,14 @@ index ced542bd..ce24af0c 100644
 +	JS_ToFloat64 (ctx, &value, argv[2]);
 +    }
 +
++    // looked up again: converting the arguments ran script code
++    const auto* container = layer_opaque (ctx, argv[0]);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
++    auto* renderable = dynamic_cast<WallpaperEngine::Render::Objects::CRenderable*> (*container->object);
 +    const std::string_view what (op);
 +
 +    if (renderable == nullptr) {
@@ -7699,7 +7846,9 @@ index ced542bd..ce24af0c 100644
 +    if (what == "playing") {
 +	return JS_NewBool (ctx, renderable->hasScriptedAnimation () ? renderable->isAnimationPlaying () : true);
 +    }
-+
+ 
+-    if (container == nullptr || container->magic != SCRIPTABLE_OPAQUE_MAGIC) {
+-	return;
 +    // everything below changes playback: from now on the script owns this layer's animation
 +    renderable->takeScriptedAnimation ();
 +
@@ -7714,25 +7863,31 @@ index ced542bd..ce24af0c 100644
 +    } else if (what == "stop") {
 +	renderable->setAnimationPlaying (false);
 +	renderable->setAnimationFrame (0);
-+    }
-+
+     }
+ 
+-    delete container;
 +    return JS_UNDEFINED;
-+}
-+
+ }
+ 
+-JSValue ScriptableObjectAdapter::instantiate (DynamicValue& value) {
+-    throw std::runtime_error ("Cannot create a ScriptableObject instance from a DynamicValue");
+-}
+\ No newline at end of file
 +JSValue WallpaperEngine::Scripting::Adapters::layerEffects (
 +    JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv
 +) {
-+    JSValue result = JS_NewArray (ctx);
-+
 +    if (argc < 1) {
-+	return result;
++	return JS_NewArray (ctx);
 +    }
 +
-+    JSClassID classId = 0;
-+    auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetAnyOpaque (argv[0], &classId));
-+    const auto* image = (container != nullptr && container->magic == SCRIPTABLE_OPAQUE_MAGIC)
-+	? dynamic_cast<const WallpaperEngine::Render::Objects::CImage*> (&container->object)
-+	: nullptr;
++    const auto* container = layer_opaque (ctx, argv[0]);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
++    JSValue result = JS_NewArray (ctx);
++    const auto* image = dynamic_cast<const WallpaperEngine::Render::Objects::CImage*> (*container->object);
 +
 +    if (image == nullptr) {
 +	return result;
@@ -7794,19 +7949,40 @@ index ea8bc32a..5f93e057 100644
  }
 \ No newline at end of file
 diff --git a/src/WallpaperEngine/Scripting/Adapters/VectorAdapter.cpp b/src/WallpaperEngine/Scripting/Adapters/VectorAdapter.cpp
-index 1162bf24..0b17d85a 100644
+index 1162bf24..034d0bb8 100644
 --- a/src/WallpaperEngine/Scripting/Adapters/VectorAdapter.cpp
 +++ b/src/WallpaperEngine/Scripting/Adapters/VectorAdapter.cpp
-@@ -19,7 +19,7 @@ static constexpr int InvalidVectorInstanceId = 0;
- #define VEC_MAGIC_CHECK_EXCEPTION(container, components)                                                               \
-     do {                                                                                                               \
- 	if (!container || container->magic != (int)(VEC_OPAQUE_MAGIC + components)) {                                  \
+@@ -4,6 +4,7 @@
+ #include "WallpaperEngine/Data/Utils/SFINAE.h"
+ #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
+ 
++#include <optional>
+ #include <variant>
+ 
+ using namespace WallpaperEngine::Data::Utils;
+@@ -14,30 +15,23 @@ static uint32_t VectorInstanceId = 0;
+ static uint32_t VectorAdapterInstanceId = 0;
+ static constexpr int InvalidVectorInstanceId = 0;
+ 
+-// magic value used to ensure the assigned opaque value we got back is valid
+-#define VEC_OPAQUE_MAGIC 0xdeadbee0
+-#define VEC_MAGIC_CHECK_EXCEPTION(container, components)                                                               \
+-    do {                                                                                                               \
+-	if (!container || container->magic != (int)(VEC_OPAQUE_MAGIC + components)) {                                  \
 -	    return JS_EXCEPTION;                                                                                       \
-+	    return JS_ThrowTypeError (ctx, "not a Vec%d (%s:%d)", components, __func__, __LINE__);                  \
- 	}                                                                                                              \
-     } while (0)
- #define VEC_MAGIC_CHECK_ERROR(container, components)                                                                   \
-@@ -36,6 +36,8 @@ template <int components> struct VectorOpaqueContainer {
+-	}                                                                                                              \
+-    } while (0)
+-#define VEC_MAGIC_CHECK_ERROR(container, components)                                                                   \
+-    do {                                                                                                               \
+-	if (!container || container->magic != (int)(VEC_OPAQUE_MAGIC + components)) {                                  \
+-	    return -1;                                                                                                 \
+-	}                                                                                                              \
+-    } while (0)
+-
+ template <int components> std::map<uint32_t, VectorAdapter<components>&> vectorAdapterInstances;
+ 
+ template <int components> struct VectorOpaqueContainer {
+-    int magic;
      VectorAdapter<components>& adapter;
      DynamicValue& value;
      uint32_t id;
@@ -7814,8 +7990,67 @@ index 1162bf24..0b17d85a 100644
 +    uint32_t adapterId = 0;
  };
  
++/** the container of a native vector, or nullptr with a TypeError pending: scripts can call any method on any object */
++template <int components> VectorOpaqueContainer<components>* vector_opaque (JSContext* ctx, JSValueConst value) {
++    return static_cast<VectorOpaqueContainer<components>*> (
++	JS_GetOpaque2 (ctx, value, WallpaperEngine::Scripting::ScriptEngine::from (ctx).getClassIds ().vec[components])
++    );
++}
++
  template <int components> auto vector_new () -> decltype (auto) {
-@@ -190,7 +192,15 @@ JSValue vector_property_get (JSContext* ctx, JSValueConst obj_val, JSAtom atom,
+     static_assert (components >= 2 && components <= 4, "Unsupported vector type");
+ 
+@@ -109,6 +103,12 @@ template <int components> auto vector_get (JSContext* ctx, JSValue source) -> de
+ 	JSValue y = JS_GetPropertyStr (ctx, source, "y");
+ 	JSValue z = JS_GetPropertyStr (ctx, source, "z");
+ 	JSValue w = JS_GetPropertyStr (ctx, source, "w");
++	ScopeGuard guard ([=] {
++	    JS_FreeValue (ctx, x);
++	    JS_FreeValue (ctx, y);
++	    JS_FreeValue (ctx, z);
++	    JS_FreeValue (ctx, w);
++	});
+ 
+ 	if (!JS_IsNumber (x) || !JS_IsNumber (y)) {
+ 	    throw std::runtime_error ("Unsupported type conversion for VectorAdapter");
+@@ -148,6 +148,20 @@ template <int components> auto vector_get (JSContext* ctx, JSValue source) -> de
+     throw std::runtime_error ("Unsupported type conversion for VectorAdapter");
+ }
+ 
++/**
++ * A method's vector or number argument; empty with a TypeError pending when it is neither. vector_get's own exception
++ * must not leave a function QuickJS called: unwinding its C frames leaves the runtime pointing at a dead stack frame.
++ */
++template <int components>
++auto vector_argument (JSContext* ctx, JSValue source) -> std::optional<decltype (vector_new<components> ())> {
++    try {
++	return vector_get<components> (ctx, source);
++    } catch (const std::exception&) {
++	JS_ThrowTypeError (ctx, "expected a Vec%d or a number", components);
++	return std::nullopt;
++    }
++}
++
+ template auto vector_get<2> (JSContext* ctx, JSValue source) -> decltype (auto);
+ template auto vector_get<3> (JSContext* ctx, JSValue source) -> decltype (auto);
+ template auto vector_get<4> (JSContext* ctx, JSValue source) -> decltype (auto);
+@@ -157,11 +171,11 @@ template auto vector_get<4> (DynamicValue& value) -> decltype (auto);
+ 
+ template <int components>
+ JSValue vector_property_get (JSContext* ctx, JSValueConst obj_val, JSAtom atom, JSValueConst receiver) {
+-    JSClassID classId = 0;
++    auto* container = vector_opaque<components> (ctx, obj_val);
+ 
+-    auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (obj_val, &classId));
+-
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     const char* name = JS_AtomToCString (ctx, atom);
+ 
+@@ -190,7 +204,15 @@ JSValue vector_property_get (JSContext* ctx, JSValueConst obj_val, JSAtom atom,
  	}
      }
  
@@ -7832,7 +8067,121 @@ index 1162bf24..0b17d85a 100644
  }
  
  template JSValue vector_property_get<2> (JSContext* ctx, JSValueConst obj_val, JSAtom atom, JSValueConst receiver);
-@@ -403,8 +413,10 @@ template <int components> void vector_finalizer (JSRuntime* rt, JSValueConst val
+@@ -201,10 +223,11 @@ template <int components>
+ int vector_property_set (
+     JSContext* ctx, JSValueConst obj_val, JSAtom atom, JSValueConst val, JSValueConst receiver, int flags
+ ) {
+-    JSClassID classId = 0;
+-    auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (obj_val, &classId));
++    auto* container = vector_opaque<components> (ctx, obj_val);
+ 
+-    VEC_MAGIC_CHECK_ERROR (container, components);
++    if (container == nullptr) {
++	return -1;
++    }
+ 
+     int tag = JS_VALUE_GET_TAG (val);
+ 
+@@ -284,11 +307,11 @@ template int vector_property_set<4> (
+ );
+ 
+ template <int components> JSValue vector_copy (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
++    auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
+-
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     // create a new DynamicValue
+     return container->adapter.instantiate (container->value, true);
+@@ -318,20 +341,22 @@ bool vector_value_equals (JSContext* ctx, JSValue left, JSValue right) {
+ }
+ 
+ template <int components> JSValue vector_equals (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc == 0) {
+ 	return JS_FALSE;
+     }
+ 
+-    JSClassID classId = 0;
+-
+-    auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
+-
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
+-
+     JSValue other = argv[0];
+-    auto* otherContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (other, &classId));
++    auto* otherContainer = vector_opaque<components> (ctx, other);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (otherContainer, components);
++    if (otherContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     const auto vector = vector_get<components> (container->value);
+     const auto otherVector = vector_get<components> (otherContainer->value);
+@@ -355,11 +380,11 @@ template JSValue vector_equals<3> (JSContext* ctx, JSValueConst this_val, int ar
+ template JSValue vector_equals<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_length (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
++    auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
+-
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, glm::length (vector_get<components> (container->value)));
+ }
+@@ -380,13 +405,20 @@ JSValue vector_constructor (JSContext* ctx, JSValueConst new_target, int argc, J
+ 	return JS_EXCEPTION;
+     }
+ 
++    const auto argument = vector_argument<components> (ctx, argv[0]);
++
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
++
+     JSValue result = it->second.instantiate ();
+-    JSClassID classId = 0;
+-    auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (result, &classId));
++    auto* container = vector_opaque<components> (ctx, result);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+-    container->value.update (vector_get<components> (ctx, argv[0]), DynamicValue::UpdateSource::Initialization);
++    container->value.update (*argument, DynamicValue::UpdateSource::Initialization);
+ 
+     return result;
+ }
+@@ -396,15 +428,18 @@ template JSValue vector_constructor<3> (JSContext* ctx, JSValueConst this_val, i
+ template JSValue vector_constructor<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic);
+ 
+ template <int components> void vector_finalizer (JSRuntime* rt, JSValueConst val) {
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (val, &classId));
++    const auto* container = static_cast<VectorOpaqueContainer<components>*> (
++	JS_GetOpaque (val, WallpaperEngine::Scripting::ScriptEngine::from (rt).getClassIds ().vec[components])
++    );
+ 
+-    if (!container || container->magic != (int)(VEC_OPAQUE_MAGIC + components)) {
++    if (container == nullptr) {
  	return;
      }
  
@@ -7845,25 +8194,556 @@ index 1162bf24..0b17d85a 100644
  	container->adapter.free (container->id);
      }
  
-@@ -481,7 +493,7 @@ JSValue vector_subtract (JSContext* ctx, JSValueConst this_val, int argc, JSValu
-     VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
+@@ -417,14 +452,19 @@ template void vector_finalizer<4> (JSRuntime* rt, JSValueConst val);
+ 
+ template <int components>
+ JSValue vector_normalize (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate (container->value, true);
+ 
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
++
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+ 	glm::normalize (vector_get<components> (container->value)), DynamicValue::UpdateSource::Script
+@@ -438,22 +478,31 @@ template JSValue vector_normalize<3> (JSContext* ctx, JSValueConst this_val, int
+ template JSValue vector_normalize<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_add (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 1) {
+ 	return JS_UNDEFINED;
+     }
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+-	vector_get<components> (ctx, argv[0]) + vector_get<components> (container->value),
++	*argument + vector_get<components> (container->value),
+ 	DynamicValue::UpdateSource::Initialization
+     );
+ 
+@@ -466,22 +515,31 @@ template JSValue vector_add<4> (JSContext* ctx, JSValueConst this_val, int argc,
+ 
+ template <int components>
+ JSValue vector_subtract (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 1) {
+ 	return JS_UNDEFINED;
+     }
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
  
      newContainer->value.update (
 -	vector_get<components> (ctx, argv[0]) - vector_get<components> (container->value),
-+	vector_get<components> (container->value) - vector_get<components> (ctx, argv[0]),
++	vector_get<components> (container->value) - *argument,
  	DynamicValue::UpdateSource::Initialization
      );
  
-@@ -536,7 +548,7 @@ template <int components> JSValue vector_divide (JSContext* ctx, JSValueConst th
-     VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
+@@ -494,22 +552,31 @@ template JSValue vector_subtract<4> (JSContext* ctx, JSValueConst this_val, int
+ 
+ template <int components>
+ JSValue vector_multiply (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 1) {
+ 	return JS_UNDEFINED;
+     }
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+-	vector_get<components> (ctx, argv[0]) * vector_get<components> (container->value),
++	*argument * vector_get<components> (container->value),
+ 	DynamicValue::UpdateSource::Initialization
+     );
+ 
+@@ -521,22 +588,31 @@ template JSValue vector_multiply<3> (JSContext* ctx, JSValueConst this_val, int
+ template JSValue vector_multiply<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_divide (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 1) {
+ 	return JS_UNDEFINED;
+     }
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
  
      newContainer->value.update (
 -	vector_get<components> (ctx, argv[0]) / vector_get<components> (container->value),
-+	vector_get<components> (container->value) / vector_get<components> (ctx, argv[0]),
++	vector_get<components> (container->value) / *argument,
  	DynamicValue::UpdateSource::Initialization
      );
  
-@@ -963,6 +975,7 @@ template <int components> JSValue VectorAdapter<components>::instantiate (Dynami
+@@ -548,22 +624,31 @@ template JSValue vector_divide<3> (JSContext* ctx, JSValueConst this_val, int ar
+ template JSValue vector_divide<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_dot (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 1) {
+ 	return JS_UNDEFINED;
+     }
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+-	glm::dot (vector_get<components> (ctx, argv[0]), vector_get<components> (container->value)),
++	glm::dot (*argument, vector_get<components> (container->value)),
+ 	DynamicValue::UpdateSource::Initialization
+     );
+ 
+@@ -575,22 +660,31 @@ template JSValue vector_dot<3> (JSContext* ctx, JSValueConst this_val, int argc,
+ template JSValue vector_dot<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_cross (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 1) {
+ 	return JS_UNDEFINED;
+     }
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+-	glm::cross (vector_get<components> (ctx, argv[0]), vector_get<components> (container->value)),
++	glm::cross (*argument, vector_get<components> (container->value)),
+ 	DynamicValue::UpdateSource::Initialization
+     );
+ 
+@@ -600,6 +694,12 @@ template <int components> JSValue vector_cross (JSContext* ctx, JSValueConst thi
+ template JSValue vector_cross<3> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_mix (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 2) {
+ 	return JS_EXCEPTION;
+     }
+@@ -612,18 +712,21 @@ template <int components> JSValue vector_mix (JSContext* ctx, JSValueConst this_
+ 
+     JS_ToFloat64 (ctx, &amount, argv[1]);
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+-	glm::mix (vector_get<components> (ctx, argv[0]), vector_get<components> (container->value), amount),
++	glm::mix (*argument, vector_get<components> (container->value), amount),
+ 	DynamicValue::UpdateSource::Initialization
+     );
+ 
+@@ -635,22 +738,31 @@ template JSValue vector_mix<3> (JSContext* ctx, JSValueConst this_val, int argc,
+ template JSValue vector_mix<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_min (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 1) {
+ 	return JS_UNDEFINED;
+     }
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+-	glm::min (vector_get<components> (ctx, argv[0]), vector_get<components> (container->value)),
++	glm::min (*argument, vector_get<components> (container->value)),
+ 	DynamicValue::UpdateSource::Initialization
+     );
+ 
+@@ -662,22 +774,31 @@ template JSValue vector_min<3> (JSContext* ctx, JSValueConst this_val, int argc,
+ template JSValue vector_min<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_max (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    const auto* container = vector_opaque<components> (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     if (argc != 1) {
+ 	return JS_UNDEFINED;
+     }
+ 
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto argument = vector_argument<components> (ctx, argv[0]);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (!argument.has_value ()) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+-	glm::max (vector_get<components> (ctx, argv[0]), vector_get<components> (container->value)),
++	glm::max (*argument, vector_get<components> (container->value)),
+ 	DynamicValue::UpdateSource::Initialization
+     );
+ 
+@@ -689,15 +810,18 @@ template JSValue vector_max<3> (JSContext* ctx, JSValueConst this_val, int argc,
+ template JSValue vector_max<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_abs (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+ 	glm::abs (vector_get<components> (container->value)), DynamicValue::UpdateSource::Initialization
+@@ -711,15 +835,18 @@ template JSValue vector_abs<3> (JSContext* ctx, JSValueConst this_val, int argc,
+ template JSValue vector_abs<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_sign (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+ 	glm::sign (vector_get<components> (container->value)), DynamicValue::UpdateSource::Initialization
+@@ -733,15 +860,18 @@ template JSValue vector_sign<3> (JSContext* ctx, JSValueConst this_val, int argc
+ template JSValue vector_sign<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_round (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+ 	glm::round (vector_get<components> (container->value)), DynamicValue::UpdateSource::Initialization
+@@ -755,15 +885,18 @@ template JSValue vector_round<3> (JSContext* ctx, JSValueConst this_val, int arg
+ template JSValue vector_round<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_floor (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (
+ 	glm::floor (vector_get<components> (container->value)), DynamicValue::UpdateSource::Initialization
+@@ -777,16 +910,19 @@ template JSValue vector_floor<3> (JSContext* ctx, JSValueConst this_val, int arg
+ template JSValue vector_floor<4> (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv);
+ 
+ template <int components> JSValue vector_ceil (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue newVector = container->adapter.instantiate ();
+-    const auto* newContainer = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (newVector, &classId));
++    const auto* newContainer = vector_opaque<components> (ctx, newVector);
+     const auto vector = vector_get<components> (container->value);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (newContainer, components);
++    if (newContainer == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     newContainer->value.update (glm::ceil (vector), DynamicValue::UpdateSource::Initialization);
+ 
+@@ -799,10 +935,11 @@ template JSValue vector_ceil<4> (JSContext* ctx, JSValueConst this_val, int argc
+ 
+ template <int components>
+ JSValue vector_toString (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId = 0;
+-    const auto* container = static_cast<VectorOpaqueContainer<components>*> (JS_GetAnyOpaque (this_val, &classId));
++    const auto* container = vector_opaque<components> (ctx, this_val);
+ 
+-    VEC_MAGIC_CHECK_EXCEPTION (container, components);
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewString (ctx, container->value.toString ().c_str ());
+ }
+@@ -828,6 +965,7 @@ VectorAdapter<components>::VectorAdapter (ScriptEngine& engine) :
+ 	    .exotic = &this->m_exoticMethods,
+ 	}
+     );
++    this->m_engine.getClassIds ().vec[components] = this->m_classId;
+ 
+     // build the prototype for the Vector and assign the required methods
+     m_prototype = JS_NewObject (this->m_engine.getContext ());
+@@ -939,10 +1077,15 @@ template <int components> JSValue VectorAdapter<components>::instantiate (Script
+ 
+ template <int components> JSValue VectorAdapter<components>::instantiate (DynamicValue& value) {
+     JSValue result = this->ObjectAdapter::instantiate (value);
++
++    // out of script memory: there is no object to hang the container on
++    if (JS_IsException (result)) {
++	return result;
++    }
++
+     JS_SetOpaque (
+ 	result,
+ 	new VectorOpaqueContainer<components> {
+-	    .magic = VEC_OPAQUE_MAGIC + components,
+ 	    .adapter = *this,
+ 	    .value = value,
+ 	    .id = InvalidVectorInstanceId,
+@@ -953,16 +1096,25 @@ template <int components> JSValue VectorAdapter<components>::instantiate (Dynami
+ }
+ 
+ template <int components> JSValue VectorAdapter<components>::instantiate (DynamicValue& source, bool temporal) {
++    if (this->m_values.size () >= kMaxScriptVectors) {
++	return JS_ThrowRangeError (this->m_engine.getContext (), "too many vectors");
++    }
++
+     auto value = std::make_unique<DynamicValue> (source);
+     uint32_t id = ++VectorInstanceId;
+     JSValue result = this->ObjectAdapter::instantiate (*value);
++
++    if (JS_IsException (result)) {
++	return result;
++    }
++
+     JS_SetOpaque (
+ 	result,
+ 	new VectorOpaqueContainer<components> {
+-	    .magic = VEC_OPAQUE_MAGIC + components,
  	    .adapter = *this,
  	    .value = *value,
  	    .id = id,
@@ -7871,7 +8751,26 @@ index 1162bf24..0b17d85a 100644
  	}
      );
  
-@@ -982,6 +995,7 @@ template <int components> JSValue VectorAdapter<components>::instantiate () {
+@@ -972,16 +1124,25 @@ template <int components> JSValue VectorAdapter<components>::instantiate (Dynami
+ }
+ 
+ template <int components> JSValue VectorAdapter<components>::instantiate () {
++    if (this->m_values.size () >= kMaxScriptVectors) {
++	return JS_ThrowRangeError (this->m_engine.getContext (), "too many vectors");
++    }
++
+     auto value = std::make_unique<DynamicValue> (vector_new<components> ());
+     uint32_t id = ++VectorInstanceId;
+     JSValue result = this->ObjectAdapter::instantiate (*value);
++
++    if (JS_IsException (result)) {
++	return result;
++    }
++
+     JS_SetOpaque (
+ 	result,
+ 	new VectorOpaqueContainer<components> {
+-	    .magic = VEC_OPAQUE_MAGIC + components,
  	    .adapter = *this,
  	    .value = *value,
  	    .id = id,
@@ -7879,8 +8778,22 @@ index 1162bf24..0b17d85a 100644
  	}
      );
  
+diff --git a/src/WallpaperEngine/Scripting/Adapters/VectorAdapter.h b/src/WallpaperEngine/Scripting/Adapters/VectorAdapter.h
+index 0ccb5e4b..262b347c 100644
+--- a/src/WallpaperEngine/Scripting/Adapters/VectorAdapter.h
++++ b/src/WallpaperEngine/Scripting/Adapters/VectorAdapter.h
+@@ -4,6 +4,9 @@
+ #include "WallpaperEngine/Data/Model/Types.h"
+ 
+ namespace WallpaperEngine::Scripting::Adapters {
++/** vectors of one size scripts can hold at a time: their values (~600 bytes each) are outside the script memory limit */
++static constexpr size_t kMaxScriptVectors = 200000;
++
+ template <int components> class VectorAdapter : public ObjectAdapter {
+ public:
+     explicit VectorAdapter (ScriptEngine& engine);
 diff --git a/src/WallpaperEngine/Scripting/EngineObject.cpp b/src/WallpaperEngine/Scripting/EngineObject.cpp
-index b8399fa5..2eca2345 100644
+index b8399fa5..850608b8 100644
 --- a/src/WallpaperEngine/Scripting/EngineObject.cpp
 +++ b/src/WallpaperEngine/Scripting/EngineObject.cpp
 @@ -2,7 +2,9 @@
@@ -8040,20 +8953,23 @@ index b8399fa5..2eca2345 100644
  		    .duration = std::chrono::milliseconds (duration),
  		    .next = std::chrono::steady_clock::now () + std::chrono::milliseconds (duration) };
  
-@@ -256,36 +257,72 @@ void EngineObject::clearTimeout (uint32_t id) {
+@@ -256,36 +257,78 @@ void EngineObject::clearTimeout (uint32_t id) {
      this->m_timeouts.erase (id);
  }
  
 -void EngineObject::tick () {
 -    const auto now = std::chrono::steady_clock::now ();
-+static void runTimerCallback (JSContext* ctx, JSValue callback, const char* kind) {
++/** @return false when the callback ran for too long and must not be called again */
++static bool runTimerCallback (ScriptEngine& engine, JSValue callback, const char* kind) {
++    JSContext* ctx = engine.getContext ();
 +    JSValue result = JS_Call (ctx, callback, JS_UNDEFINED, 0, nullptr);
++    const bool overran = engine.stopOverrun (nullptr, kind);
  
 -    // check any interval and run them if needed
 -    for (auto& timeout : this->m_intervals | std::views::values) {
 -	if (timeout.next > now) {
 -	    continue;
-+    if (JS_IsException (result)) {
++    if (!overran && JS_IsException (result)) {
 +	JSValue exc = JS_GetException (ctx);
 +	const char* str = JS_ToCString (ctx, exc);
 +
@@ -8068,13 +8984,14 @@ index b8399fa5..2eca2345 100644
 +    }
 +
 +    JS_FreeValue (ctx, result);
++    return !overran;
 +}
-+
+ 
+-	JS_Call (this->m_engine.getContext (), timeout.callback, JS_NULL, 0, nullptr);
 +void EngineObject::tick () {
 +    const auto now = std::chrono::steady_clock::now ();
 +    JSContext* ctx = this->m_engine.getContext ();
- 
--	JS_Call (this->m_engine.getContext (), timeout.callback, JS_NULL, 0, nullptr);
++
 +    // collect the due ids first: a callback may set or clear timers, which would invalidate a live iterator
 +    std::vector<uint32_t> due;
 +
@@ -8102,7 +9019,9 @@ index b8399fa5..2eca2345 100644
 -	JS_FreeValue (this->m_engine.getContext (), timeout.callback);
 +	// hold a reference: the callback may clear its own interval
 +	JSValue callback = JS_DupValue (ctx, it->second.callback);
-+	runTimerCallback (ctx, callback, "setInterval");
++	if (!runTimerCallback (this->m_engine, callback, "setInterval")) {
++	    this->clearInterval (id);
++	}
 +	JS_FreeValue (ctx, callback);
 +    }
  
@@ -8127,41 +9046,77 @@ index b8399fa5..2eca2345 100644
 +	// a timeout runs once: take it out before calling it
 +	JSValue callback = it->second.callback;
 +	this->m_timeouts.erase (it);
-+	runTimerCallback (ctx, callback, "setTimeout");
++	runTimerCallback (this->m_engine, callback, "setTimeout");
 +	JS_FreeValue (ctx, callback);
      }
 -}
 \ No newline at end of file
 +}
 diff --git a/src/WallpaperEngine/Scripting/InputObject.cpp b/src/WallpaperEngine/Scripting/InputObject.cpp
-index 771d8c93..147ee9a8 100644
+index 771d8c93..0f9a0905 100644
 --- a/src/WallpaperEngine/Scripting/InputObject.cpp
 +++ b/src/WallpaperEngine/Scripting/InputObject.cpp
-@@ -10,8 +10,9 @@ JSValue get_cursor_world_position (JSContext* ctx, JSValueConst this_val, int ar
-     JSClassID classId;
-     auto* input = static_cast<InputObject*> (JS_GetAnyOpaque (this_val, &classId));
+@@ -6,17 +6,30 @@
+ 
+ using namespace WallpaperEngine::Scripting;
+ 
++/** input behind a getter's `this`, or nullptr with a TypeError pending: scripts can call it on any object */
++static InputObject* input_opaque (JSContext* ctx, JSValueConst this_val) {
++    return static_cast<InputObject*> (JS_GetOpaque2 (ctx, this_val, ScriptEngine::from (ctx).getClassIds ().input));
++}
++
+ JSValue get_cursor_world_position (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    JSClassID classId;
+-    auto* input = static_cast<InputObject*> (JS_GetAnyOpaque (this_val, &classId));
++    auto* input = input_opaque (ctx, this_val);
  
 -    // TODO: PROPERLY IMPLEMENT THIS
 -    return input->getScene ().getScriptEngine ().getAdapters ().vec3->instantiate ();
++    if (input == nullptr) {
++	return JS_EXCEPTION;
++    }
++
 +    // scene units, origin bottom-left, y up (the same space as layer origins)
 +    DynamicValue world (glm::vec3 (input->getScene ().getCursorState ().world, 0.0f));
 +    return input->getScene ().getScriptEngine ().getAdapters ().vec3->instantiate (world, true);
  }
  
  JSValue get_cursor_screen_position (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-@@ -28,8 +29,10 @@ JSValue get_cursor_screen_position (JSContext* ctx, JSValueConst this_val, int a
+-    JSClassID classId;
+-    auto* input = static_cast<InputObject*> (JS_GetAnyOpaque (this_val, &classId));
++    auto* input = input_opaque (ctx, this_val);
++
++    if (input == nullptr) {
++	return JS_EXCEPTION;
++    }
++
+     auto position = input->getScene ().getMousePositionNormalized ();
+ 
+     JSValue result = input->getScene ().getScriptEngine ().getAdapters ().vec2->instantiate ();
+@@ -28,8 +41,13 @@ JSValue get_cursor_screen_position (JSContext* ctx, JSValueConst this_val, int a
  }
  
  JSValue get_cursor_left_down (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
 -    // TODO: IMPLEMENT THIS
 -    return JS_NewBool (ctx, false);
-+    JSClassID classId;
-+    auto* input = static_cast<InputObject*> (JS_GetAnyOpaque (this_val, &classId));
++    auto* input = input_opaque (ctx, this_val);
++
++    if (input == nullptr) {
++	return JS_EXCEPTION;
++    }
 +
 +    return JS_NewBool (ctx, input->getScene ().getCursorState ().leftDown);
  }
  
  JSValue input_set_value (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) { return JS_EXCEPTION; }
+@@ -39,6 +57,7 @@ InputObject::InputObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
+     this->m_definition = { .class_name = "IInput" };
+     JS_NewClassID (this->m_engine.getRuntime (), &this->m_classId);
+     JS_NewClass (this->m_engine.getRuntime (), this->m_classId, &this->m_definition);
++    this->m_engine.getClassIds ().input = this->m_classId;
+     this->m_instance = JS_NewObjectClass (this->m_engine.getContext (), this->m_classId);
+ 
+     JS_DupValue (this->m_engine.getContext (), this->m_instance);
 diff --git a/src/WallpaperEngine/Scripting/Modules/ColorModule.cpp b/src/WallpaperEngine/Scripting/Modules/ColorModule.cpp
 index 09412df6..ad43e0ed 100644
 --- a/src/WallpaperEngine/Scripting/Modules/ColorModule.cpp
@@ -8345,10 +9300,10 @@ index b3f5a82b..9e3977b7 100644
      mathModules.emplace (this->m_instanceId, *this);
  }
 diff --git a/src/WallpaperEngine/Scripting/SceneObject.cpp b/src/WallpaperEngine/Scripting/SceneObject.cpp
-index 8972ba04..8e99ba56 100644
+index 8972ba04..874e7009 100644
 --- a/src/WallpaperEngine/Scripting/SceneObject.cpp
 +++ b/src/WallpaperEngine/Scripting/SceneObject.cpp
-@@ -4,7 +4,12 @@
+@@ -4,41 +4,66 @@
  #include "ScriptEngine.h"
  #include "ScriptableObject.h"
  #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
@@ -8361,7 +9316,226 @@ index 8972ba04..8e99ba56 100644
  
  using namespace WallpaperEngine::Scripting;
  
-@@ -133,6 +138,369 @@ JSValue get_cameraparallaxmouseinfluence (JSContext* ctx, JSValueConst this_val,
+-SceneObject* get_opaque (JSValueConst this_val) {
+-    JSClassID classId;
+-    return static_cast<SceneObject*> (JS_GetAnyOpaque (this_val, &classId));
++/** thisScene behind a method's `this`, or nullptr with a TypeError pending: scripts can call it on any object */
++static SceneObject* get_opaque (JSContext* ctx, JSValueConst this_val) {
++    return static_cast<SceneObject*> (JS_GetOpaque2 (ctx, this_val, ScriptEngine::from (ctx).getClassIds ().scene));
+ }
+ 
+ JSValue get_bloom (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewBool (ctx, container->getScene ().getScene ().camera.bloom.enabled->value->getBool ());
+ }
+ 
+ JSValue get_bloomstrength (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewInt32 (ctx, container->getScene ().getScene ().camera.bloom.strength->value->getInt ());
+ }
+ 
+ JSValue get_bloomthreshold (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewInt32 (ctx, container->getScene ().getScene ().camera.bloom.threshold->value->getInt ());
+ }
+ 
+ JSValue get_clearenabled (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewBool (ctx, container->getScene ().getScene ().camera.bloom.enabled->value->getBool ());
+ }
+ 
+ JSValue get_clearcolor (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return container->getEngine ().getAdapters ().vec3->instantiate (
+ 	*container->getScene ().getScene ().colors.clear->value
+@@ -46,7 +71,11 @@ JSValue get_clearcolor (JSContext* ctx, JSValueConst this_val, int argc, JSValue
+ }
+ 
+ JSValue get_ambientcolor (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return container->getEngine ().getAdapters ().vec3->instantiate (
+ 	*container->getScene ().getScene ().colors.ambient->value
+@@ -54,7 +83,11 @@ JSValue get_ambientcolor (JSContext* ctx, JSValueConst this_val, int argc, JSVal
+ }
+ 
+ JSValue get_skylightcolor (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return container->getEngine ().getAdapters ().vec3->instantiate (
+ 	*container->getScene ().getScene ().colors.ambient->value
+@@ -62,83 +95,555 @@ JSValue get_skylightcolor (JSContext* ctx, JSValueConst this_val, int argc, JSVa
+ }
+ 
+ JSValue get_fov (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.projection.fov->value->getFloat ());
+ }
+ 
+ JSValue get_nearz (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.projection.nearz->value->getFloat ());
+ }
+ 
+ JSValue get_farz (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.projection.farz->value->getFloat ());
+ }
+ 
+ JSValue get_camerafade (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewBool (ctx, container->getScene ().getScene ().camera.fade->value->getBool ());
+ }
+ 
+ JSValue get_camerashake (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewBool (ctx, container->getScene ().getScene ().camera.shake.enabled->value->getBool ());
+ }
+ 
+ JSValue get_camerashakespeed (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.shake.speed->value->getFloat ());
+ }
+ 
+ JSValue get_camerashakeamplitude (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.shake.amplitude->value->getFloat ());
+ }
+ 
+ JSValue get_camerashakeroughness (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.shake.roughness->value->getFloat ());
+ }
+ 
+ JSValue get_cameraparallax (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewBool (ctx, container->getScene ().getScene ().camera.parallax.enabled->value->getBool ());
+ }
+ 
+ JSValue get_cameraparallaxamount (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.parallax.amount->value->getFloat ());
+ }
+ 
+ JSValue get_cameraparallaxdelay (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.parallax.delay->value->getFloat ());
+ }
+ 
+ JSValue get_cameraparallaxmouseinfluence (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+-    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
      return JS_NewFloat64 (ctx, container->getScene ().getScene ().camera.parallax.mouseInfluence->value->getFloat ());
  }
  
@@ -8369,41 +9543,64 @@ index 8972ba04..8e99ba56 100644
 + * Sound layers as scene scripts see them (Wallpaper Engine's ISoundLayer): play(), stop(), pause(), isPlaying()
 + * and a volume property. Scripts use these to pick one music track out of many, or to start a start-silent sound.
 + */
-+static JSClassID s_soundLayerClass = 0;
-+
-+static WallpaperEngine::Render::Objects::CSound* sound_opaque (JSValueConst this_val) {
-+    return static_cast<WallpaperEngine::Render::Objects::CSound*> (JS_GetOpaque (this_val, s_soundLayerClass));
++static WallpaperEngine::Render::Objects::CSound* sound_opaque (JSContext* ctx, JSValueConst this_val) {
++    return static_cast<WallpaperEngine::Render::Objects::CSound*> (
++	JS_GetOpaque2 (ctx, this_val, ScriptEngine::from (ctx).getClassIds ().sound)
++    );
 +}
 +
 +static JSValue sound_play (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-+    if (auto* sound = sound_opaque (this_val)) {
-+	sound->play ();
++    auto* sound = sound_opaque (ctx, this_val);
++
++    if (sound == nullptr) {
++	return JS_EXCEPTION;
 +    }
++
++    sound->play ();
 +    return JS_UNDEFINED;
 +}
 +
 +static JSValue sound_stop (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-+    if (auto* sound = sound_opaque (this_val)) {
-+	sound->stop ();
++    auto* sound = sound_opaque (ctx, this_val);
++
++    if (sound == nullptr) {
++	return JS_EXCEPTION;
 +    }
++
++    sound->stop ();
 +    return JS_UNDEFINED;
 +}
 +
 +static JSValue sound_is_playing (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-+    auto* sound = sound_opaque (this_val);
-+    return JS_NewBool (ctx, sound != nullptr && sound->isPlaying ());
++    auto* sound = sound_opaque (ctx, this_val);
++
++    if (sound == nullptr) {
++	return JS_EXCEPTION;
++    }
++
++    return JS_NewBool (ctx, sound->isPlaying ());
 +}
 +
 +static JSValue sound_get_volume (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-+    auto* sound = sound_opaque (this_val);
-+    return JS_NewFloat64 (ctx, sound != nullptr ? sound->getVolume () : 0.0);
++    auto* sound = sound_opaque (ctx, this_val);
++
++    if (sound == nullptr) {
++	return JS_EXCEPTION;
++    }
++
++    return JS_NewFloat64 (ctx, sound->getVolume ());
 +}
 +
 +static JSValue sound_set_volume (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-+    auto* sound = sound_opaque (this_val);
++    auto* sound = sound_opaque (ctx, this_val);
++
++    if (sound == nullptr) {
++	return JS_EXCEPTION;
++    }
++
 +    double volume = 0.0;
 +
-+    if (sound != nullptr && argc > 0 && JS_ToFloat64 (ctx, &volume, argv[0]) == 0) {
++    if (argc > 0 && JS_ToFloat64 (ctx, &volume, argv[0]) == 0) {
 +	sound->setVolume (static_cast<float> (volume));
 +    }
 +
@@ -8417,7 +9614,7 @@ index 8972ba04..8e99ba56 100644
 +    auto* sound = const_cast<WallpaperEngine::Render::Objects::CSound*> (
 +	object->as<WallpaperEngine::Render::Objects::CSound> ()
 +    );
-+    JSValue layer = JS_NewObjectClass (ctx, s_soundLayerClass);
++    JSValue layer = JS_NewObjectClass (ctx, ScriptEngine::from (ctx).getClassIds ().sound);
 +
 +    JS_SetOpaque (layer, sound);
 +    JS_SetPropertyStr (ctx, layer, "name", JS_NewString (ctx, object->getObject ().name.c_str ()));
@@ -8454,11 +9651,19 @@ index 8972ba04..8e99ba56 100644
 +
 +/** thisScene.enumerateLayers (): every layer, in render order */
 +JSValue enumerate_layers (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-+    auto* container = get_opaque (this_val);
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
 +    JSValue result = JS_NewArray (ctx);
 +    uint32_t index = 0;
 +
-+    for (const auto* object : container->getScene ().getObjectsByRenderOrder ()) {
++    // a copy: a setter a script put on Array.prototype runs in here and may create or destroy layers
++    const auto objects = container->getScene ().getObjectsByRenderOrder ();
++
++    for (const auto* object : objects) {
 +	JSValue layer = instantiate_any_layer (ctx, *container, object);
 +
 +	if (JS_IsUndefined (layer)) {
@@ -8473,11 +9678,15 @@ index 8972ba04..8e99ba56 100644
 +
 +/** thisScene.getLayerIndex (layer | name): the layer's position in render order, -1 if unknown */
 +JSValue get_layer_index (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
 +    if (argc < 1 || (!JS_IsObject (argv[0]) && !JS_IsString (argv[0]))) {
 +	return JS_NewInt32 (ctx, -1);
 +    }
-+
-+    auto* container = get_opaque (this_val);
 +
 +    // by name: the first layer called that
 +    if (JS_IsString (argv[0])) {
@@ -8636,11 +9845,21 @@ index 8972ba04..8e99ba56 100644
 +JSValue create_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
 +    using WallpaperEngine::Data::JSON::JSON;
 +
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
 +    if (argc < 1) {
 +	return JS_ThrowTypeError (ctx, "createLayer needs a model path or a layer configuration");
 +    }
 +
-+    auto* container = get_opaque (this_val);
++    // building a layer takes milliseconds and QuickJS only looks at the clock every 10000 calls
++    if (container->getEngine ().overBudget ()) {
++	return container->getEngine ().interrupt ();
++    }
++
 +    JSON config = JSON::object ();
 +
 +    if (JS_IsString (argv[0])) {
@@ -8712,6 +9931,12 @@ index 8972ba04..8e99ba56 100644
 +
 +/** thisScene.sortLayer (layer, index): moves the layer to that position in render order */
 +JSValue sort_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
 +    int index = 0;
 +
 +    if (argc < 2 || JS_ToInt32 (ctx, &index, argv[1]) != 0) {
@@ -8719,19 +9944,37 @@ index 8972ba04..8e99ba56 100644
 +    }
 +
 +    const int id = layer_id (ctx, argv[0]);
-+    return JS_NewBool (ctx, id >= 0 && get_opaque (this_val)->getMutableScene ().sortLayer (id, index));
++    return JS_NewBool (ctx, id >= 0 && container->getMutableScene ().sortLayer (id, index));
 +}
 +
 +/** thisScene.destroyLayer (layer): removes a layer a script created */
 +JSValue destroy_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
++
 +    const int id = argc < 1 ? -1 : layer_id (ctx, argv[0]);
-+    return JS_NewBool (ctx, id >= 0 && get_opaque (this_val)->getMutableScene ().destroyRuntimeLayer (id));
++    return JS_NewBool (ctx, id >= 0 && container->getMutableScene ().destroyRuntimeLayer (id));
 +}
 +
  JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-     if (argc != 1) {
+-    if (argc != 1) {
++    auto* container = get_opaque (ctx, this_val);
++
++    if (container == nullptr) {
  	return JS_EXCEPTION;
-@@ -153,6 +521,10 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
+     }
+ 
+-    auto* container = get_opaque (this_val);
++    if (argc != 1) {
++	return JS_EXCEPTION;
++    }
+ 
+     JSValue layer = argv[0];
+ 
+@@ -153,6 +658,10 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
  	    return JS_UNDEFINED;
  	}
  
@@ -8742,7 +9985,7 @@ index 8972ba04..8e99ba56 100644
  	if (!object->is<ScriptableObject> ()) {
  	    return JS_UNDEFINED;
  	}
-@@ -176,6 +548,10 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
+@@ -176,6 +685,10 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
  		continue;
  	    }
  
@@ -8753,7 +9996,7 @@ index 8972ba04..8e99ba56 100644
  	    if (!object->is<ScriptableObject> ()) {
  		continue;
  	    }
-@@ -184,7 +560,8 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
+@@ -184,7 +697,8 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
  	}
      }
  
@@ -8763,22 +10006,22 @@ index 8972ba04..8e99ba56 100644
  }
  
  JSValue scene_set_value (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) { return JS_EXCEPTION; }
-@@ -196,6 +573,14 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
+@@ -196,6 +710,14 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
      JS_NewClass (this->m_engine.getRuntime (), this->m_classId, &this->m_definition);
      this->m_instance = JS_NewObjectClass (this->m_engine.getContext (), this->m_classId);
  
-+    if (s_soundLayerClass == 0) {
-+	JS_NewClassID (this->m_engine.getRuntime (), &s_soundLayerClass);
-+    }
-+    if (!JS_IsRegisteredClass (this->m_engine.getRuntime (), s_soundLayerClass)) {
-+	static const JSClassDef soundLayerDefinition = { .class_name = "ISoundLayer" };
-+	JS_NewClass (this->m_engine.getRuntime (), s_soundLayerClass, &soundLayerDefinition);
-+    }
++    // class ids belong to a runtime. One shared by every scene made a second scene's console an ISoundLayer too
++    static const JSClassDef soundLayerDefinition = { .class_name = "ISoundLayer" };
++    auto& classIds = this->m_engine.getClassIds ();
++
++    classIds.scene = this->m_classId;
++    JS_NewClassID (this->m_engine.getRuntime (), &classIds.sound);
++    JS_NewClass (this->m_engine.getRuntime (), classIds.sound, &soundLayerDefinition);
 +
      JS_DupValue (this->m_engine.getContext (), this->m_instance);
  
      // set properties
-@@ -304,7 +689,26 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
+@@ -304,7 +826,26 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
  	this->m_engine.getContext (), this->m_instance, "getLayer",
  	JS_NewCFunction (this->m_engine.getContext (), get_layer, "getLayer", 1), JS_PROP_ENUMERABLE
      );
@@ -8820,7 +10063,7 @@ index 60ab9d6c..90b193f5 100644
      ScriptEngine& getEngine () const { return m_engine; }
  
 diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.cpp b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
-index b4ff0489..3e09d44e 100644
+index b4ff0489..c555271c 100644
 --- a/src/WallpaperEngine/Scripting/ScriptEngine.cpp
 +++ b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
 @@ -1,4 +1,6 @@
@@ -8830,7 +10073,11 @@ index b4ff0489..3e09d44e 100644
  
  #include "Adapters/ScriptableObjectAdapter.h"
  #include "Modules/ColorModule.h"
-@@ -12,6 +14,7 @@
+@@ -9,9 +11,11 @@
+ #include "WallpaperEngine/Audio/AudioContext.h"
+ #include "WallpaperEngine/Audio/Drivers/Recorders/PlaybackRecorder.h"
+ #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
++#include "WallpaperEngine/Application/WallpaperApplication.h"
  #include "WallpaperEngine/Logging/Log.h"
  #include "WallpaperEngine/Render/CObject.h"
  #include "WallpaperEngine/Render/Objects/CSound.h"
@@ -8838,7 +10085,7 @@ index b4ff0489..3e09d44e 100644
  #include "WallpaperEngine/Render/Wallpapers/CScene.h"
  #include "WallpaperEngine/Scripting/Builtins.generated.h"
  #include "quickjs.h"
-@@ -21,7 +24,11 @@
+@@ -21,7 +25,11 @@
  #include <cerrno>
  #include <chrono>
  #include <cmath>
@@ -8850,7 +10097,17 @@ index b4ff0489..3e09d44e 100644
  #include <ctime>
  #include <future>
  #include <optional>
-@@ -83,6 +90,19 @@ JSModuleDef* scriptengine_module_loader (JSContext* ctx, const char* module, voi
+@@ -32,7 +40,9 @@
+ #include <sstream>
+ #include <string_view>
+ #include <sys/wait.h>
++#include <tuple>
+ #include <unistd.h>
++#include <utility>
+ #include <vector>
+ 
+ namespace WallpaperEngine::Render::Objects {
+@@ -83,6 +93,19 @@ JSModuleDef* scriptengine_module_loader (JSContext* ctx, const char* module, voi
      return it->second->getDefinition ();
  }
  
@@ -8870,7 +10127,7 @@ index b4ff0489..3e09d44e 100644
  JSValue ScriptEngine::dynamicToJs (DynamicValue& value) const {
      switch (value.getType ()) {
  	case DynamicValue::Null:
-@@ -106,6 +126,10 @@ JSValue ScriptEngine::dynamicToJs (DynamicValue& value) const {
+@@ -106,6 +129,10 @@ JSValue ScriptEngine::dynamicToJs (DynamicValue& value) const {
      }
  }
  
@@ -8881,7 +10138,7 @@ index b4ff0489..3e09d44e 100644
  static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source) {
      if (JS_IsException (val)) {
  	return;
-@@ -114,8 +138,10 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+@@ -114,8 +141,10 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
      // scalar types returned directly
      int tag = JS_VALUE_GET_TAG (val);
  
@@ -8893,7 +10150,7 @@ index b4ff0489..3e09d44e 100644
  	return;
      }
  
-@@ -126,6 +152,7 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+@@ -126,6 +155,7 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
  
      if (tag == JS_TAG_BOOL) {
  	source.update (static_cast<bool> (JS_VALUE_GET_BOOL (val)), DynamicValue::UpdateSource::Script);
@@ -8901,7 +10158,7 @@ index b4ff0489..3e09d44e 100644
      }
  
      if (JS_TAG_IS_FLOAT64 (tag)) {
-@@ -135,7 +162,9 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+@@ -135,7 +165,9 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
  
      if (tag == JS_TAG_STRING) {
  	const char* str = JS_ToCString (ctx, val);
@@ -8912,7 +10169,7 @@ index b4ff0489..3e09d44e 100644
  	JS_FreeCString (ctx, str);
  	return;
      }
-@@ -167,11 +196,15 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+@@ -167,11 +199,15 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
  	    return;
  	}
  
@@ -8928,7 +10185,7 @@ index b4ff0489..3e09d44e 100644
  	source.update (glm::vec4 (xVal, yVal, zVal, wVal), DynamicValue::UpdateSource::Script);
      }
  }
-@@ -180,13 +213,15 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+@@ -180,13 +216,15 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
      m_scene (scene), m_mediaSource (mediaSource) {
      this->m_unregisterMediaUpdateCallback
  	= mediaSource.addMetadataListener ([this] (const Media::MediaSource::MediaInfo& info) {
@@ -8947,12 +10204,36 @@ index b4ff0489..3e09d44e 100644
  	  });
  
      this->m_runtime = JS_NewRuntime ();
-@@ -228,6 +263,24 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+@@ -198,6 +236,14 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+     // debug leaks on termination
+     JS_SetDumpFlags (this->m_runtime, JS_DUMP_LEAKS);
+ 
++    JS_SetRuntimeOpaque (this->m_runtime, this);
++    JS_SetMemoryLimit (this->m_runtime, ScriptLimits::kMemory);
++    JS_SetMaxStackSize (this->m_runtime, ScriptLimits::kStack);
++    JS_SetInterruptHandler (
++	this->m_runtime,
++	[] (JSRuntime*, void* opaque) -> int { return static_cast<ScriptEngine*> (opaque)->overBudget () ? 1 : 0; }, this
++    );
++
+     this->m_context = JS_NewContext (this->m_runtime);
+ 
+     if (!this->m_context) {
+@@ -205,6 +251,9 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+ 	sLog.exception ("ScriptEngine: Failed to create JS context");
+     }
+ 
++    // the adapters and every native function find the engine through this
++    JS_SetContextOpaque (this->m_context, this);
++
+     this->m_globalThis = JS_GetGlobalObject (this->m_context);
+ 
+     this->m_adapters = {
+@@ -228,6 +277,23 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
      this->m_modules.emplace (wecolor->getName (), std::move (wecolor));
  
      JS_SetModuleLoaderFunc (this->m_runtime, nullptr, scriptengine_module_loader, this);
 +    // localStorage (builtins.js) persists through these two
-+    JS_SetContextOpaque (this->m_context, this);
 +    JS_SetPropertyStr (
 +	this->m_context, this->m_globalThis, "__storageRead",
 +	JS_NewCFunction (this->m_context, storage_read, "__storageRead", 0)
@@ -8972,7 +10253,7 @@ index b4ff0489..3e09d44e 100644
      // setup scene objects and other things
      this->installBuiltins ();
      // add engine to the global
-@@ -246,6 +299,17 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+@@ -246,16 +312,37 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
      JS_DefinePropertyValueStr (
  	this->m_context, this->m_globalThis, "shared", JS_NewObject (this->m_context), JS_PROP_ENUMERABLE
      );
@@ -8990,16 +10271,37 @@ index b4ff0489..3e09d44e 100644
  }
  
  ScriptEngine::~ScriptEngine () {
-@@ -254,6 +318,8 @@ ScriptEngine::~ScriptEngine () {
+     this->m_unregisterMediaUpdateCallback ();
+     this->m_unregisterAlbumArtUpdateCallback ();
  
-     for (const auto& module : this->m_scriptModules | std::views::values) {
- 	JS_FreeValue (this->m_context, module.module);
-+	JS_FreeValue (this->m_context, module.layer);
-+	JS_FreeValue (this->m_context, module.animation);
+-    for (const auto& module : this->m_scriptModules | std::views::values) {
+-	JS_FreeValue (this->m_context, module.module);
++    if (this->m_usage.ticks > 0) {
++	sLog.out (
++	    "SCRIPTS: longest load ", this->m_usage.load / 1000000.0, " ms, longest frame ", this->m_usage.frame / 1000000.0,
++	    " ms, most memory ", this->m_usage.memory / 1024, " KB, queued ", this->m_queuedCount, ", overruns ",
++	    this->m_overruns
++	);
      }
  
++    // the modules free their JS values, which needs the context
++    this->m_runningModule.reset ();
++    this->m_cursorScannedModules.reset ();
++    this->m_moduleList.reset ();
++    this->m_scriptModules.clear ();
++
      JS_FreeValue (this->m_context, this->m_globalThis);
-@@ -292,6 +358,104 @@ static void logJSException (JSContext* ctx, const char* context) {
+ 
+     this->m_adapters.vec4.reset ();
+@@ -269,7 +356,6 @@ ScriptEngine::~ScriptEngine () {
+     this->m_sceneObject.reset ();
+     this->m_scriptPropertiesObject.reset ();
+     this->m_modules.clear ();
+-    this->m_scriptModules.clear ();
+ 
+     if (this->m_context) {
+ 	JS_FreeContext (this->m_context);
+@@ -292,6 +378,126 @@ static void logJSException (JSContext* ctx, const char* context) {
      JS_FreeValue (ctx, exc);
  }
  
@@ -9049,13 +10351,25 @@ index b4ff0489..3e09d44e 100644
 +	return JS_NewString (ctx, "");
 +    }
 +
++    std::error_code ec;
++
++    if (const auto size = std::filesystem::file_size (path, ec); !ec && size > ScriptLimits::kStorage) {
++	sLog.error ("ScriptEngine: localStorage file is over the size limit, ignoring it: ", path.string ());
++	return JS_NewString (ctx, "");
++    }
++
 +    std::stringstream buffer;
 +    buffer << in.rdbuf ();
 +
 +    return JS_NewString (ctx, buffer.str ().c_str ());
 +}
 +
++/** @return true when written, false when that failed, null when the text is over the size limit */
 +static JSValue storage_write (JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
++    if (ScriptEngine::from (ctx).overBudget ()) {
++	return ScriptEngine::from (ctx).interrupt ();
++    }
++
 +    const auto path = storagePath (ctx);
 +
 +    if (path.empty () || argc < 1) {
@@ -9067,6 +10381,16 @@ index b4ff0489..3e09d44e 100644
 +
 +    if (data == nullptr) {
 +	return JS_EXCEPTION;
++    }
++
++    if (len > ScriptLimits::kStorage) {
++	JS_FreeCString (ctx, data);
++
++	if (static bool logged = false; !std::exchange (logged, true)) {
++	    sLog.error ("ScriptEngine: localStorage is full (", ScriptLimits::kStorage >> 20, " MB), value not kept");
++	}
++
++	return JS_NULL;
 +    }
 +
 +    std::error_code ec;
@@ -9104,19 +10428,131 @@ index b4ff0489..3e09d44e 100644
  void ScriptEngine::installBuiltins () {
      if (this->m_builtinsInstalled || !this->m_context) {
  	return;
-@@ -554,6 +718,11 @@ void ScriptEngine::destroyLayer (ScriptLayerHandle handle) {
+@@ -553,7 +759,123 @@ void ScriptEngine::destroyLayer (ScriptLayerHandle handle) {
+     this->m_layerInitialized.erase (handle);
  }
  
++namespace {
++int64_t cpuTime () {
++    timespec now {};
++    clock_gettime (CLOCK_THREAD_CPUTIME_ID, &now);
++    return now.tv_sec * 1'000'000'000 + now.tv_nsec;
++}
++} // namespace
++
++ScriptEngine::Budget::Budget (ScriptEngine& engine, const int64_t limit) :
++    m_engine (engine), m_owner (!engine.m_budgetActive) {
++    if (!this->m_owner) {
++	return;
++    }
++
++    // script code that ran outside any budget (a setter, say) got interrupted
++    engine.stopOverrun (nullptr, "script");
++    engine.m_budgetActive = true;
++    engine.m_budgetLimit = limit;
++    engine.m_usage.started = cpuTime ();
++    engine.m_deadline = engine.m_usage.started + limit;
++}
++
++ScriptEngine::Budget::~Budget () {
++    if (!this->m_owner) {
++	return;
++    }
++
++    this->m_engine.stopOverrun (nullptr, "script");
++
++    if (static const bool debug = std::getenv ("LWE_DEBUG_SCRIPT") != nullptr; debug) {
++	auto& usage = this->m_engine.m_usage;
++	auto& longest = this->m_engine.m_budgetLimit == ScriptLimits::kFrameTime ? usage.frame : usage.load;
++
++	longest = std::max (longest, cpuTime () - usage.started);
++
++	if (usage.ticks++ % 32 == 0) {
++	    JSMemoryUsage memory {};
++	    JS_ComputeMemoryUsage (this->m_engine.m_runtime, &memory);
++	    usage.memory = std::max (usage.memory, memory.malloc_size);
++	}
++    }
++
++    this->m_engine.m_budgetActive = false;
++    this->m_engine.m_deadline = 0;
++}
++
++bool ScriptEngine::overBudget () {
++    if (this->m_interrupted) {
++	return true;
++    }
++
++    if (!this->m_scene.getContext ().getApp ().getContext ().state.general.keepRunning) {
++	return this->m_interrupted = true;
++    }
++
++    const int64_t now = cpuTime ();
++
++    if (this->m_deadline == 0) {
++	this->m_budgetLimit = ScriptLimits::kFrameTime;
++	this->m_deadline = now + this->m_budgetLimit;
++    }
++
++    return this->m_interrupted = now > this->m_deadline;
++}
++
++JSValue ScriptEngine::interrupt () {
++    JS_ThrowInternalError (this->m_context, "interrupted");
++    JSValue error = JS_GetException (this->m_context);
++    JS_SetUncatchableError (this->m_context, error);
++    return JS_Throw (this->m_context, error);
++}
++
++bool ScriptEngine::stopOverrun (LoadedModule* module, const std::string_view key, const char* function) {
++    if (!this->m_interrupted) {
++	return false;
++    }
++
++    this->m_interrupted = false;
++    // the "interrupted" error, unless native code in between swallowed it
++    JS_FreeValue (this->m_context, JS_GetException (this->m_context));
++
++    if (module != nullptr) {
++	module->stopped = true;
++    }
++
++    if (!this->m_scene.getContext ().getApp ().getContext ().state.general.keepRunning) {
++	this->m_disabled = true;
++	return true;
++    }
++
++    sLog.error (
++	"ScriptEngine [", key, *function != 0 ? "." : "", function, "]: stopped, it ran for more than ", this->m_budgetLimit / 1'000'000'000, " s"
++    );
++
++    if (++this->m_overruns >= ScriptLimits::kMaxOverruns) {
++	sLog.error ("ScriptEngine: ", this->m_overruns, " scripts ran for too long, stopping all scripts of this scene");
++	this->m_disabled = true;
++    }
++
++    this->m_deadline = cpuTime () + this->m_budgetLimit;
++    return true;
++}
++
++int64_t ScriptEngine::buildClock () const { return cpuTime () - this->m_loadTime; }
++
++void ScriptEngine::extendBudget (const int64_t nanoseconds) {
++    if (this->m_deadline != 0 && nanoseconds > 0) {
++	this->m_deadline += nanoseconds;
++    }
++}
++
  JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char* name) {
 +    // a script that failed to load has no namespace to look into
-+    if (!JS_IsObject (module)) {
++    if (this->m_disabled || !JS_IsObject (module)) {
 +	return JS_UNDEFINED;
 +    }
 +
      // check if there's an update method and run it
      JSValue function = JS_GetPropertyStr (this->m_context, module, name);
      ScopeGuard guard ([&] () { JS_FreeValue (this->m_context, function); });
-@@ -565,27 +734,190 @@ JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char
+@@ -565,82 +887,592 @@ JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char
      return JS_Call (this->m_context, function, module, argc, argv);
  }
  
@@ -9140,12 +10576,30 @@ index b4ff0489..3e09d44e 100644
 +    JSValue evaluated = JS_EvalFunction (ctx, compiled);
 +
 +    if (JS_IsException (evaluated)) {
-+	logJSException (ctx, (key + ".load").c_str ());
++	if (!this->stopOverrun (nullptr, key, "load")) {
++	    logJSException (ctx, (key + ".load").c_str ());
++	}
 +	return JS_UNDEFINED;
 +    }
 +
++    // a promise that queues the next one keeps this going forever
 +    JSContext* jobContext = nullptr;
-+    while (JS_ExecutePendingJob (this->m_runtime, &jobContext) > 0) { }
++    int job = 1;
++    while (!this->m_jobsStopped && job > 0) {
++	job = JS_ExecutePendingJob (this->m_runtime, &jobContext);
++	this->m_jobsStopped = this->overBudget ();
++    }
++
++    if (this->stopOverrun (nullptr, key, "load")) {
++	JS_FreeValue (ctx, evaluated);
++	return JS_UNDEFINED;
++    }
++
++    // only running out of memory ends a job this way: give back what the chain of promises held
++    if (job < 0) {
++	logJSException (ctx, (key + ".load").c_str ());
++	JS_RunGC (this->m_runtime);
++    }
 +
 +    if (JS_IsPromise (evaluated) && JS_PromiseState (ctx, evaluated) == JS_PROMISE_REJECTED) {
 +	JSValue reason = JS_PromiseResult (ctx, evaluated);
@@ -9164,27 +10618,49 @@ index b4ff0489..3e09d44e 100644
 +    return JS_GetModuleNamespace (ctx, definition);
 +}
 +
++bool ScriptEngine::storeResult (LoadedModule& module, JSValue result, const char* function) {
++    std::string problem;
++
++    // reading x, y and z of an object can run script code (getters), and an object without them throws
++    try {
++	jsToDynamicValue (this->m_context, result, module.value);
++    } catch (const std::exception& e) {
++	problem = e.what ();
++    }
++
++    if (this->stopOverrun (&module, module.key, function)) {
++	return false;
++    }
++
++    if (!problem.empty ()) {
++	sLog.error ("ScriptEngine [", module.key, ".", function, "]: ", problem);
++	return false;
++    }
++
++    return true;
++}
++
 +void ScriptEngine::assignFromJs (JSValue value, DynamicValue& target) const {
 +    jsToDynamicValue (this->m_context, value, target);
 +}
 +
-+JSValue ScriptEngine::callModule (LoadedModule& module, const char* name, int argc, JSValue argv[]) {
-+    if (!JS_IsObject (module.module)) {
++JSValue ScriptEngine::callModule (const ModulePtr& module, const char* name, int argc, JSValue argv[]) {
++    if (module->stopped || module->dropped || !JS_IsObject (module->module)) {
 +	return JS_UNDEFINED;
 +    }
 +
 +    this->enterModule (module);
 +
-+    return this->call (module.module, argc, argv, name);
++    return this->call (module->module, argc, argv, name);
 +}
 +
-+void ScriptEngine::enterModule (LoadedModule& module) {
-+    this->m_runningModule = &module;
-+    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", JS_DupValue (this->m_context, module.layer));
++void ScriptEngine::enterModule (const ModulePtr& module) {
++    this->m_runningModule = module;
++    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", JS_DupValue (this->m_context, module->layer));
 +    // thisObject is the object the script is attached to; for layer and effect properties that is the layer
-+    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisObject", JS_DupValue (this->m_context, module.layer));
++    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisObject", JS_DupValue (this->m_context, module->layer));
 +    JS_SetPropertyStr (
-+	this->m_context, this->m_globalThis, "__currentAnimation", JS_DupValue (this->m_context, module.animation)
++	this->m_context, this->m_globalThis, "__currentAnimation", JS_DupValue (this->m_context, module->animation)
 +    );
 +}
 +
@@ -9221,22 +10697,55 @@ index b4ff0489..3e09d44e 100644
 +    return result;
 +}
 +
-+void ScriptEngine::dropScript (const std::string& key) {
++std::shared_ptr<const ScriptEngine::ModuleList> ScriptEngine::modules () {
++    if (this->m_moduleList == nullptr) {
++	auto list = std::make_shared<ModuleList> ();
++
++	list->reserve (this->m_scriptModules.size ());
++	for (const auto& module : this->m_scriptModules | std::views::values) {
++	    list->push_back (module);
++	}
++
++	this->m_moduleList = std::move (list);
++    }
++
++    return this->m_moduleList;
++}
++
++void ScriptEngine::dropModule (const std::map<std::string, ModulePtr>::iterator it) {
++    // whoever is running or walking over it holds a reference; its JS values go with the last one
++    it->second->dropped = true;
++
++    if (this->m_runningModule == it->second) {
++	this->m_runningModule.reset ();
++    }
++
++    std::erase (this->m_pendingStart, it->first);
++    this->m_scriptModules.erase (it);
++    this->m_moduleList.reset ();
++}
++
++void ScriptEngine::dropScript (const std::string& key, const ScriptableObject& object) {
 +    const auto it = this->m_scriptModules.find (key);
 +
-+    if (it == this->m_scriptModules.end ()) {
-+	return;
++    // keys are made from layer ids, and two layers with the same id must not take each other's scripts away
++    if (it != this->m_scriptModules.end () && it->second->object == &object) {
++	this->dropModule (it);
++    }
++}
++
++void ScriptEngine::forgetObject (const ScriptableObject& object) {
++    for (auto it = this->m_scriptModules.begin (); it != this->m_scriptModules.end ();) {
++	const auto current = it++;
++
++	if (current->second->object == &object) {
++	    this->dropModule (current);
++	}
 +    }
 +
-+    if (this->m_runningModule == &it->second) {
-+	this->m_runningModule = nullptr;
-+    }
-+
-+    JS_FreeValue (this->m_context, it->second.module);
-+    JS_FreeValue (this->m_context, it->second.layer);
-+    JS_FreeValue (this->m_context, it->second.animation);
-+    this->m_scriptModules.erase (it);
-+    std::erase (this->m_pendingStart, key);
++    std::erase_if (this->m_cursorLayers, [&object] (const auto& entry) { return entry.second == &object; });
++    std::erase (this->m_cursorHover, &object);
++    std::erase (this->m_cursorPressed, &object);
 +}
 +
 +namespace {
@@ -9277,112 +10786,127 @@ index b4ff0489..3e09d44e 100644
 -    auto it = this->m_scriptModules.find (key);
 -
 -    if (it != this->m_scriptModules.end ()) {
-+    if (this->m_scriptModules.contains (key)) {
++    if (this->m_disabled || this->m_scriptModules.contains (key)) {
  	return;
      }
  
 -    // load the script and store it
 -    JSValue module = JS_Eval (this->m_context, source->c_str (), source->size (), key.c_str (), JS_EVAL_TYPE_MODULE);
-+    if (!source.has_value ()) {
-+	// keyframes only: the animation drives the value each tick, there is no module to start or update
-+	auto inserted = this->m_scriptModules.emplace (
-+	    key,
-+	    LoadedModule {
-+		.value = currentValue,
-+		.module = JS_UNDEFINED,
-+		.layer = this->m_adapters.object->instantiate (object),
-+		.failed = true,
-+		.object = &object,
-+	    }
-+	);
++    const Budget budget (*this, ScriptLimits::kLoadTime);
++    const int64_t started = cpuTime ();
++    JSContext* ctx = this->m_context;
 +
-+	if (inserted.second) {
-+	    inserted.first->second.animation = this->createAnimation (key, currentValue);
-+	    scaleTextOffsets (this->m_context, inserted.first->second.animation, key, object);
-+	}
-+	return;
-+    }
++    // a script that creates a layer with a script on it has to find its own thisLayer again afterwards
++    static constexpr const char* kModuleGlobals[] = { "thisLayer", "thisObject", "__currentAnimation" };
++    const ModulePtr caller = budget.isNested () ? this->m_runningModule : nullptr;
++    std::array<JSValue, 3> callerGlobals { JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED };
  
-     auto inserted = this->m_scriptModules.emplace (
- 	key,
- 	LoadedModule {
- 	    .value = currentValue,
+-    auto inserted = this->m_scriptModules.emplace (
+-	key,
+-	LoadedModule {
+-	    .value = currentValue,
 -	    .module = module,
-+	    .module = JS_UNDEFINED,
-+	    .layer = this->m_adapters.object->instantiate (object),
-+	    .object = &object,
++    if (budget.isNested ()) {
++	for (size_t i = 0; i < callerGlobals.size (); i++) {
++	    callerGlobals[i] = JS_GetPropertyStr (ctx, this->m_globalThis, kModuleGlobals[i]);
  	}
++    }
++
++    const auto module = std::make_shared<LoadedModule> (
++	ctx, key, currentValue, object, this->m_adapters.object->instantiate (object)
      );
  
-@@ -593,45 +925,150 @@ void ScriptEngine::queueScript (const std::string& key, DynamicValue& currentVal
- 	return;
-     }
- 
--    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", this->m_adapters.object->instantiate (object));
-+    auto& module = inserted.first->second;
- 
--    // script properties do not need update as they're connected directly to the source data
--    this->m_runningModule = &inserted.first->second;
-+    module.animation = this->createAnimation (key, currentValue);
-+    scaleTextOffsets (this->m_context, module.animation, key, object);
- 
--    // check if there's an update method and run it
--    JSValue args[] = { this->dynamicToJs (currentValue) };
--    JSValue result = this->call (module, 1, args, "update");
-+    // the module body runs now (createScriptProperties () binds to the running module), so point at it first
-+    this->enterModule (module);
-+    module.module = this->loadModule (key, *source);
- 
--    ScopeGuard guard2 ([this, args, result] () {
--	JS_FreeValue (this->m_context, result);
--	JS_FreeValue (this->m_context, args[0]);
--    });
-+    // init (), applyUserProperties () and the first update () wait for the first frame, when every layer exists
-+    this->m_pendingStart.push_back (key);
+-    if (!inserted.second) {
++    this->m_scriptModules.emplace (key, module);
++    this->m_moduleList.reset ();
++    this->m_queuedCount++;
++
++    module->animation = this->createAnimation (key, currentValue);
++    scaleTextOffsets (ctx, module->animation, key, object);
++
++    if (source.has_value ()) {
++	// the module body runs now (createScriptProperties () binds to the running module), so point at it first
++	this->enterModule (module);
++	module->module = this->loadModule (key, *source);
++
++	// init (), applyUserProperties () and the first update () wait for the first frame, when every layer exists
++	this->m_pendingStart.push_back (key);
++    } else {
++	// keyframes only: the animation drives the value each tick, there is no module to start or update
++	module->failed = true;
++    }
++
++    if (budget.isNested ()) {
++	this->m_runningModule = caller != nullptr && !caller->dropped ? caller : nullptr;
++
++	for (size_t i = 0; i < callerGlobals.size (); i++) {
++	    JS_SetPropertyStr (ctx, this->m_globalThis, kModuleGlobals[i], callerGlobals[i]);
++	}
++    }
++
++    this->m_loadTime += cpuTime () - started;
 +}
- 
--    if (JS_IsException (result)) {
++
 +void ScriptEngine::startPendingScripts () {
 +    if (this->m_pendingStart.empty ()) {
  	return;
      }
  
--    jsToDynamicValue (this->m_context, result, currentValue);
+-    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", this->m_adapters.object->instantiate (object));
 +    const auto pending = std::move (this->m_pendingStart);
 +    this->m_pendingStart.clear ();
-+
+ 
+-    // script properties do not need update as they're connected directly to the source data
+-    this->m_runningModule = &inserted.first->second;
++    // each script gets its own below; this one covers setters scripts may have put on the engine object
++    std::optional<Budget> budget (std::in_place, *this, ScriptLimits::kLoadTime);
+ 
+-    // check if there's an update method and run it
+-    JSValue args[] = { this->dynamicToJs (currentValue) };
+-    JSValue result = this->call (module, 1, args, "update");
 +    /**
 +     * engine.userProperties: every user property by name, as Wallpaper Engine exposes them to scripts
 +     * (e.g. `engine.userProperties.character == 3`). Filled here so command-line overrides are already applied.
 +     */
 +    JSValue userProperties = JS_NewObject (this->m_context);
-+
+ 
+-    ScopeGuard guard2 ([this, args, result] () {
+-	JS_FreeValue (this->m_context, result);
+-	JS_FreeValue (this->m_context, args[0]);
+-    });
 +    for (const auto& [name, property] : this->m_scene.getScene ().project.properties) {
 +	if (property != nullptr) {
 +	    JS_SetPropertyStr (this->m_context, userProperties, name.c_str (), this->dynamicToJs (*property));
 +	}
 +    }
-+
+ 
+-    if (JS_IsException (result)) {
+-	return;
 +    JS_SetPropertyStr (this->m_context, this->m_engineObject->getInstance (), "userProperties", userProperties);
 +
 +    for (const auto& key : pending) {
 +	auto it = this->m_scriptModules.find (key);
 +
-+	if (it == this->m_scriptModules.end () || !JS_IsObject (it->second.module)) {
++	if (it == this->m_scriptModules.end () || !JS_IsObject (it->second->module)) {
 +	    continue;
 +	}
 +
-+	auto& module = it->second;
-+	module.started = true;
++	budget.reset ();
++	budget.emplace (*this, ScriptLimits::kLoadTime);
++
++	const ModulePtr module = it->second;
++	module->started = true;
 +
 +	// init (value) runs once and may hand back a new value, like update ()
-+	JSValue initArgs[] = { this->dynamicToJsCopy (module.value) };
++	JSValue initArgs[] = { this->dynamicToJsCopy (module->value) };
 +	JSValue initResult = this->callModule (module, "init", 1, initArgs);
 +
-+	if (JS_IsException (initResult)) {
++	if (this->stopOverrun (module.get (), key, "init")) {
++	    // no value, and applyUserProperties () below is not called any more
++	} else if (JS_IsException (initResult)) {
 +	    logJSException (this->m_context, (key + ".init").c_str ());
-+	} else if (!JS_IsUndefined (initResult)) {
-+	    jsToDynamicValue (this->m_context, initResult, module.value);
++	} else if (!JS_IsUndefined (initResult) && !module->dropped) {
++	    this->storeResult (*module, initResult, "init");
 +	}
 +
 +	JS_FreeValue (this->m_context, initResult);
@@ -9405,13 +10929,16 @@ index b4ff0489..3e09d44e 100644
 +	JSValue applyArgs[] = { changed };
 +	JSValue applyResult = this->callModule (module, "applyUserProperties", 1, applyArgs);
 +
-+	if (JS_IsException (applyResult)) {
++	if (!this->stopOverrun (module.get (), key, "applyUserProperties") && JS_IsException (applyResult)) {
 +	    logJSException (this->m_context, (key + ".applyUserProperties").c_str ());
 +	}
 +
 +	JS_FreeValue (this->m_context, applyResult);
 +	JS_FreeValue (this->m_context, changed);
-+    }
+     }
+ 
+-    jsToDynamicValue (this->m_context, result, currentValue);
++    budget.reset ();
 +
 +    /**
 +     * Media events only fire on change, and the player is usually already playing when the wallpaper starts.
@@ -9424,8 +10951,15 @@ index b4ff0489..3e09d44e 100644
  }
  
  void ScriptEngine::tick () {
++    if (this->m_disabled) {
++	return;
++    }
++
 +    // first frame: lifecycle calls that need every layer to exist
++    const bool starting = !this->m_pendingStart.empty ();
 +    this->startPendingScripts ();
++
++    const Budget budget (*this, starting ? ScriptLimits::kLoadTime : ScriptLimits::kFrameTime);
 +
      // run intervals
      this->m_engineObject->tick ();
@@ -9440,54 +10974,75 @@ index b4ff0489..3e09d44e 100644
      // run all update methods
 -    for (auto& module : this->m_scriptModules | std::views::values) {
 -	this->m_runningModule = &module;
-+    for (auto& [key, module] : this->m_scriptModules) {
++    const auto modules = this->modules ();
++
++    for (const auto& modulePtr : *modules) {
++	auto& module = *modulePtr;
++	const auto& key = module.key;
++
++	// an earlier script's createLayer () or destroyed layer took it away
++	if (module.dropped) {
++	    continue;
++	}
++
 +	// the property's keyframe animation sets its value first; update () then gets that value
 +	if (JS_IsObject (module.animation)) {
-+	    this->enterModule (module);
++	    this->enterModule (modulePtr);
 +	    JSValue animated = this->call (module.animation, 0, nullptr, "__advance");
 +
-+	    if (JS_IsException (animated)) {
-+		logJSException (this->m_context, (key + ".animation").c_str ());
++	    const bool overran = this->stopOverrun (nullptr, key, "animation");
++
++	    if (overran || JS_IsException (animated)) {
++		if (!overran) {
++		    logJSException (this->m_context, (key + ".animation").c_str ());
++		}
 +		JS_FreeValue (this->m_context, module.animation);
 +		module.animation = JS_UNDEFINED;
-+	    } else if (!JS_IsUndefined (animated)) {
-+		jsToDynamicValue (this->m_context, animated, module.value);
++	    } else if (!JS_IsUndefined (animated) && !module.dropped) {
++		this->storeResult (module, animated, "animation");
 +	    }
 +
 +	    JS_FreeValue (this->m_context, animated);
 +	}
-+
-+	if (module.failed) {
-+	    continue;
-+	}
  
 -	JSValue args[] = { this->dynamicToJs (module.value) };
 -	JSValue result = this->call (module.module, 1, args, "update");
++	if (module.failed || module.stopped || module.dropped) {
++	    continue;
++	}
++
 +	JSValue args[] = { this->dynamicToJsCopy (module.value) };
-+	JSValue result = this->callModule (module, "update", 1, args);
++	JSValue result = this->callModule (modulePtr, "update", 1, args);
  	ScopeGuard guard ([result, args, this] () {
  	    JS_FreeValue (this->m_context, result);
  	    JS_FreeValue (this->m_context, args[0]);
  	});
  
++	if (this->stopOverrun (&module, key, "update")) {
++	    continue;
++	}
++
  	if (JS_IsException (result)) {
 +	    // log once, then leave this property at its last value
 +	    logJSException (this->m_context, (key + ".update").c_str ());
 +	    module.failed = true;
-+	    continue;
-+	}
-+
-+	if (JS_IsUndefined (result)) {
  	    continue;
  	}
  
-@@ -639,9 +1076,130 @@ void ScriptEngine::tick () {
+-	jsToDynamicValue (this->m_context, result, module.value);
++	if (JS_IsUndefined (result) || module.dropped) {
++	    continue;
++	}
++
++	if (!this->storeResult (module, result, "update")) {
++	    module.failed = true;
++	}
      }
  }
  
 -void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media) {
 +void ScriptEngine::fillAudioBuffers () {
-+    JSContext* ctx = this->m_context;
+     JSContext* ctx = this->m_context;
 +    JSValue buffers = JS_GetPropertyStr (ctx, this->m_globalThis, "__audioBuffers");
 +    int64_t count = 0;
 +    JS_GetLength (ctx, buffers, &count);
@@ -9517,7 +11072,7 @@ index b4ff0489..3e09d44e 100644
 +    JSValue fill = JS_GetPropertyStr (ctx, this->m_globalThis, "__fillAudioBuffers");
 +    JSValue result = JS_Call (ctx, fill, this->m_globalThis, 3, args);
 +
-+    if (JS_IsException (result)) {
++    if (!this->stopOverrun (nullptr, "fillAudioBuffers") && JS_IsException (result)) {
 +	logJSException (ctx, "fillAudioBuffers");
 +    }
 +
@@ -9540,6 +11095,7 @@ index b4ff0489..3e09d44e 100644
 +}
 +
 +bool ScriptEngine::reapplyRandomProperties () {
++    const Budget budget (*this, ScriptLimits::kFrameTime);
 +    JSValue changed = JS_NewObject (this->m_context);
 +    bool any = false;
 +
@@ -9553,16 +11109,19 @@ index b4ff0489..3e09d44e 100644
 +    }
 +
 +    if (any) {
-+	for (auto& [key, module] : this->m_scriptModules) {
-+	    if (!JS_IsObject (module.module)) {
++	const auto modules = this->modules ();
++
++	for (const auto& module : *modules) {
++	    if (!JS_IsObject (module->module)) {
 +		continue;
 +	    }
 +
 +	    JSValue applyArgs[] = { changed };
 +	    JSValue applyResult = this->callModule (module, "applyUserProperties", 1, applyArgs);
 +
-+	    if (JS_IsException (applyResult)) {
-+		logJSException (this->m_context, (key + ".applyUserProperties").c_str ());
++	    if (!this->stopOverrun (module.get (), module->key, "applyUserProperties")
++		&& JS_IsException (applyResult)) {
++		logJSException (this->m_context, (module->key + ".applyUserProperties").c_str ());
 +	    }
 +
 +	    JS_FreeValue (this->m_context, applyResult);
@@ -9598,8 +11157,13 @@ index b4ff0489..3e09d44e 100644
 +}
 +
 +void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media, unsigned events) {
-     JSContext* ctx = this->m_context;
- 
++    if (this->m_disabled) {
++	return;
++    }
++
++    const Budget budget (*this, ScriptLimits::kFrameTime);
++    JSContext* ctx = this->m_context;
++
 +    this->m_mediaSent = {
 +	.any = true,
 +	.title = media.title,
@@ -9609,11 +11173,10 @@ index b4ff0489..3e09d44e 100644
 +	.position = media.position,
 +	.duration = media.duration,
 +    };
-+
+ 
      DynamicValue primaryColorValue (glm::vec3 (0.12f, 0.12f, 0.12f));
      DynamicValue secondaryColorValue (glm::vec3 (0.0f, 0.0f, 0.0f));
-     DynamicValue tertiaryColorValue (glm::vec3 (0.25f, 0.25f, 0.25f));
-@@ -666,8 +1224,9 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+@@ -666,8 +1498,9 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
  
      JSValue mediaTimelineEvent = JS_NewObject (ctx);
  
@@ -9625,7 +11188,7 @@ index b4ff0489..3e09d44e 100644
  
      JSValue mediaThumbnailEvent = JS_NewObject (ctx);
  
-@@ -682,12 +1241,32 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+@@ -682,17 +1515,34 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
      JSValue mediaTimelineArgs[] = { mediaTimelineEvent };
      JSValue mediaThumbnailArgs[] = { mediaThumbnailEvent };
  
@@ -9635,36 +11198,42 @@ index b4ff0489..3e09d44e 100644
 -	JSValue result2 = this->call (module.module, 1, playbackArgs, "mediaPlaybackChanged");
 -	JSValue result3 = this->call (module.module, 1, mediaTimelineArgs, "mediaTimelineChanged");
 -	JSValue result4 = this->call (module.module, 1, mediaThumbnailArgs, "mediaThumbnailChanged");
-+    for (auto& [key, module] : this->m_scriptModules) {
++    const std::tuple<MediaEvents, const char*, JSValue*> calls[] = {
++	{ MediaProperties, "mediaPropertiesChanged", propertiesArgs },
++	{ MediaPlayback, "mediaPlaybackChanged", playbackArgs },
++	{ MediaTimeline, "mediaTimelineChanged", mediaTimelineArgs },
++	{ MediaThumbnail, "mediaThumbnailChanged", mediaThumbnailArgs },
++    };
++    const auto modules = this->modules ();
+ 
+-	JS_FreeValue (ctx, result1);
+-	JS_FreeValue (ctx, result2);
+-	JS_FreeValue (ctx, result3);
+-	JS_FreeValue (ctx, result4);
++    for (const auto& module : *modules) {
 +	// player signals can arrive during setup, before init (): those scripts get the state from the startup replay
-+	if (!module.started) {
++	if (!module->started) {
 +	    continue;
 +	}
 +
-+	// callModule points thisLayer at the script's own layer: media scripts do `thisLayer.visible = ...`
-+	JSValue result1 = events & MediaProperties ? this->callModule (module, "mediaPropertiesChanged", 1, propertiesArgs)
-+						   : JS_UNDEFINED;
-+	JSValue result2
-+	    = events & MediaPlayback ? this->callModule (module, "mediaPlaybackChanged", 1, playbackArgs) : JS_UNDEFINED;
-+	JSValue result3 = events & MediaTimeline
-+	    ? this->callModule (module, "mediaTimelineChanged", 1, mediaTimelineArgs)
-+	    : JS_UNDEFINED;
-+	JSValue result4 = events & MediaThumbnail
-+	    ? this->callModule (module, "mediaThumbnailChanged", 1, mediaThumbnailArgs)
-+	    : JS_UNDEFINED;
-+
-+	for (const auto& [result, name] : { std::pair { result1, "mediaPropertiesChanged" },
-+					    { result2, "mediaPlaybackChanged" },
-+					    { result3, "mediaTimelineChanged" },
-+					    { result4, "mediaThumbnailChanged" } }) {
-+	    if (JS_IsException (result)) {
-+		logJSException (ctx, (key + "." + name).c_str ());
++	for (const auto& [event, name, args] : calls) {
++	    if (!(events & event)) {
++		continue;
 +	    }
++
++	    // callModule points thisLayer at the script's own layer: media scripts do `thisLayer.visible = ...`
++	    JSValue result = this->callModule (module, name, 1, args);
++
++	    if (!this->stopOverrun (module.get (), module->key, name) && JS_IsException (result)) {
++		logJSException (ctx, (module->key + "." + name).c_str ());
++	    }
++
++	    JS_FreeValue (ctx, result);
 +	}
+     }
  
- 	JS_FreeValue (ctx, result1);
- 	JS_FreeValue (ctx, result2);
-@@ -700,4 +1279,165 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+     // free all created objects as we don't keep a ref to them anymore
+@@ -700,4 +1550,169 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
      JS_FreeValue (ctx, playbackEvent);
      JS_FreeValue (ctx, mediaTimelineEvent);
      JS_FreeValue (ctx, mediaThumbnailEvent);
@@ -9677,12 +11246,13 @@ index b4ff0489..3e09d44e 100644
 +	{ CursorDown, "cursorDown" },	{ CursorUp, "cursorUp" },	{ CursorClick, "cursorClick" },
 +    };
 +
-+    // which layers listen at all (scripts are only ever added, so a changed count means a rescan)
-+    if (this->m_cursorScannedModules != this->m_scriptModules.size ()) {
-+	this->m_cursorScannedModules = this->m_scriptModules.size ();
++    // which layers listen at all (a new list means scripts came or went)
++    if (const auto modules = this->modules (); this->m_cursorScannedModules != modules) {
++	this->m_cursorScannedModules = modules;
 +	this->m_cursorLayers.clear ();
 +
-+	for (auto& module : this->m_scriptModules | std::views::values) {
++	for (const auto& modulePtr : *modules) {
++	    auto& module = *modulePtr;
 +	    module.cursorHandlers = 0;
 +
 +	    if (!JS_IsObject (module.module) || module.object == nullptr) {
@@ -9807,8 +11377,10 @@ index b4ff0489..3e09d44e 100644
 +	);
 +    }
 +
-+    for (auto& [key, module] : this->m_scriptModules) {
-+	if (module.object != object || !(module.cursorHandlers & event) || !module.started) {
++    const auto modules = this->modules ();
++
++    for (const auto& module : *modules) {
++	if (module->object != object || !(module->cursorHandlers & event) || !module->started) {
 +	    continue;
 +	}
 +
@@ -9824,8 +11396,9 @@ index b4ff0489..3e09d44e 100644
 +	JSValue args[] = { eventObject };
 +	JSValue result = this->callModule (module, name, 1, args);
 +
-+	if (JS_IsException (result)) {
-+	    logJSException (this->m_context, (key + "." + name).c_str ());
++
++	if (!this->stopOverrun (module.get (), module->key, name) && JS_IsException (result)) {
++	    logJSException (this->m_context, (module->key + "." + name).c_str ());
 +	}
 +
 +	JS_FreeValue (this->m_context, result);
@@ -9833,11 +11406,40 @@ index b4ff0489..3e09d44e 100644
 +    }
 +}
 diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.h b/src/WallpaperEngine/Scripting/ScriptEngine.h
-index 8fba5b7f..4daa22f0 100644
+index 8fba5b7f..883ad6e2 100644
 --- a/src/WallpaperEngine/Scripting/ScriptEngine.h
 +++ b/src/WallpaperEngine/Scripting/ScriptEngine.h
-@@ -44,9 +44,29 @@ static constexpr ScriptLayerHandle kInvalidLayerHandle = 0;
+@@ -13,6 +13,7 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <unordered_map>
+ #include <unordered_set>
  
+@@ -42,11 +43,80 @@ using namespace WallpaperEngine::Data::Model;
+ using ScriptLayerHandle = int;
+ static constexpr ScriptLayerHandle kInvalidLayerHandle = 0;
+ 
++/**
++ * What the scripts of one scene may use. A wallpaper is a stranger's code: without these an endless loop froze the
++ * process for good. Times are CPU time of the render thread, so a busy or suspended computer does not count.
++ */
++namespace ScriptLimits {
++    /** one script loading or starting (module body, init, applyUserProperties, the first update); Persona 5 needs 20 ms */
++    static constexpr int64_t kLoadTime = 5'000'000'000;
++    /** all scripts of one frame together; the 2500 of Persona 5 take 20 ms at most */
++    static constexpr int64_t kFrameTime = 2'000'000'000;
++    /** after this many overruns every script of the scene stops */
++    static constexpr int kMaxOverruns = 3;
++    /** Persona 5 uses 9 MB */
++    static constexpr size_t kMemory = 256u << 20;
++    /** the main thread has 8 MB, and a script can call back into the engine from the bottom of its own stack */
++    static constexpr size_t kStack = 1u << 20;
++    /** localStorage file of one wallpaper; browsers allow about the same */
++    static constexpr size_t kStorage = 5u << 20;
++}
++
  class ScriptEngine {
  public:
 +    /**
@@ -9848,27 +11450,83 @@ index 8fba5b7f..4daa22f0 100644
 +    bool reapplyRandomProperties ();
 +    [[nodiscard]] bool hasRandomProperties () const;
      struct LoadedModule {
++	LoadedModule (
++	    JSContext* context, std::string key, DynamicValue& value, ScriptableObject& object, JSValue layer
++	) : context (context), key (std::move (key)), value (value), layer (layer), object (&object) { }
++	~LoadedModule () {
++	    JS_FreeValue (this->context, this->module);
++	    JS_FreeValue (this->context, this->layer);
++	    JS_FreeValue (this->context, this->animation);
++	}
++	LoadedModule (const LoadedModule&) = delete;
++	LoadedModule& operator= (const LoadedModule&) = delete;
++
++	JSContext* context;
++	/** "<property>_<layer id>" */
++	std::string key;
  	DynamicValue& value;
+-	JSValue module;
 +	/** The module's namespace (its exports), or undefined when it failed to load */
- 	JSValue module;
++	JSValue module = JS_UNDEFINED;
 +	/** `thisLayer` while this module runs */
-+	JSValue layer = JS_UNDEFINED;
++	JSValue layer;
 +	/** Set once update () throws: the property then keeps its last value instead of erroring every frame */
 +	bool failed = false;
++	/** Ran over its time: nothing of it is called any more */
++	bool stopped = false;
++	/** No longer in m_scriptModules (its layer is gone): value and object may dangle, only the JS values are ours */
++	bool dropped = false;
 +	/** The property's keyframe animation (a __PropertyAnimation), or undefined; thisObject.getAnimation () */
 +	JSValue animation = JS_UNDEFINED;
 +	/** init () has run. Media events wait for it, like in Wallpaper Engine (scripts set up their layers there) */
 +	bool started = false;
 +	/** the layer the property belongs to: cursor events go to the scripts of the layer under the cursor */
-+	ScriptableObject* object = nullptr;
++	ScriptableObject* object;
 +	/** which cursor* functions the script exports (CursorEvent bits), read once it has started */
 +	unsigned cursorHandlers = 0;
++    };
++    using ModulePtr = std::shared_ptr<LoadedModule>;
++    /** QuickJS class ids, per runtime. Set by the owner of each class, checked by everything a script can call */
++    struct ClassIds {
++	/** by number of components: [2], [3] and [4] */
++	JSClassID vec[5] = {};
++	JSClassID object = 0;
++	JSClassID scene = 0;
++	JSClassID sound = 0;
++	JSClassID input = 0;
++	JSClassID creator = 0;
++	JSClassID properties = 0;
      };
      struct JSObjectAdapters {
  	std::unique_ptr<Adapters::VectorAdapter<4>> vec4;
-@@ -65,6 +85,14 @@ public:
+@@ -63,8 +133,38 @@ public:
+     JSRuntime* getRuntime () const { return m_runtime; }
+     JSContext* getContext () const { return m_context; }
      JSValue getGlobalThis () const { return m_globalThis; }
-     LoadedModule* getRunningModule () const { return m_runningModule; }
+-    LoadedModule* getRunningModule () const { return m_runningModule; }
++    LoadedModule* getRunningModule () const { return m_runningModule.get (); }
++    ClassIds& getClassIds () { return m_classIds; }
++    static ScriptEngine& from (JSContext* ctx) { return *static_cast<ScriptEngine*> (JS_GetContextOpaque (ctx)); }
++    static ScriptEngine& from (JSRuntime* rt) { return *static_cast<ScriptEngine*> (JS_GetRuntimeOpaque (rt)); }
++
++    /**
++     * Whether the running script has used up its time or the engine is asked to stop. QuickJS asks this every 10000
++     * calls and loops; native functions that take long themselves ask before they start.
++     */
++    bool overBudget ();
++    /** Throws the error no script can catch, for native functions called over budget */
++    JSValue interrupt ();
++    /**
++     * After script code ran: if it was interrupted, logs that, stops the module it belongs to (if known) and gives
++     * the scripts after it a fresh budget. @return true when it was, its result is worthless then
++     */
++    bool stopOverrun (LoadedModule* module, std::string_view key, const char* function = "");
++    /** CPU time without the time spent loading scripts: what building a layer took, see extendBudget () */
++    int64_t buildClock () const;
++    /** Building a layer (textures, shaders) is the engine's work, not the script's */
++    void extendBudget (int64_t nanoseconds);
++    /** Scripts and animations queued so far */
++    size_t getQueuedCount () const { return m_queuedCount; }
      JSValue dynamicToJs (DynamicValue& value) const;
 +    /**
 +     * Like dynamicToJs, but a vector is a detached copy. init (value) and update (value) get copies, as in Wallpaper
@@ -9881,17 +11539,19 @@ index 8fba5b7f..4daa22f0 100644
  
      /**
       * Evaluate a WallpaperEngine script's update() function.
-@@ -75,6 +103,9 @@ public:
+@@ -75,6 +175,11 @@ public:
       */
      void queueScript (const std::string& key, DynamicValue& currentValue, ScriptableObject& object);
  
-+    /** Forgets a queued script, so the same key can be queued again for another value */
-+    void dropScript (const std::string& key);
++    /** Forgets a layer's queued script, so the same key can be queued again for another value */
++    void dropScript (const std::string& key, const ScriptableObject& object);
++    /** Forgets everything about a layer that is being deleted */
++    void forgetObject (const ScriptableObject& object);
 +
      /**
       * Runs a frame tick in the javascript engine. Dispatches any pending events,
       * timeouts, intervals AND calls any update() functions.
-@@ -143,7 +174,6 @@ private:
+@@ -143,7 +248,6 @@ private:
  
      void installBuiltins ();
  
@@ -9899,10 +11559,55 @@ index 8fba5b7f..4daa22f0 100644
  
      // Installs globalThis.__layers and related helpers. Called lazily.
      void ensureLayerRegistry ();
-@@ -162,6 +192,66 @@ private:
-     std::map<std::string, LoadedModule> m_scriptModules = {};
+@@ -159,9 +263,112 @@ private:
+     std::unique_ptr<ScriptPropertiesObject> m_scriptPropertiesObject;
  
-     LoadedModule* m_runningModule = nullptr;
+     std::map<std::string, std::unique_ptr<Modules::ScriptModule>> m_modules = {};
+-    std::map<std::string, LoadedModule> m_scriptModules = {};
++    std::map<std::string, ModulePtr> m_scriptModules = {};
++    using ModuleList = std::vector<ModulePtr>;
++    /**
++     * m_scriptModules as a list to walk while scripts run: they can add and drop modules (createLayer), so the map
++     * itself must not be iterated then. Built when first needed after a change.
++     */
++    std::shared_ptr<const ModuleList> m_moduleList;
++    std::shared_ptr<const ModuleList> modules ();
++
++    ModulePtr m_runningModule;
++    void dropModule (std::map<std::string, ModulePtr>::iterator it);
++
++    /** Gives the script code run in its scope a time limit; one inside another shares the outer one's */
++    class Budget {
++    public:
++	Budget (ScriptEngine& engine, int64_t limit);
++	~Budget ();
++	Budget (const Budget&) = delete;
++	Budget& operator= (const Budget&) = delete;
++	/** script code is running already and led here */
++	[[nodiscard]] bool isNested () const { return !m_owner; }
++
++    private:
++	ScriptEngine& m_engine;
++	bool m_owner;
++    };
++    ClassIds m_classIds = {};
++    bool m_budgetActive = false;
++    /** CPU time at which the running script is interrupted; 0 when none runs */
++    int64_t m_deadline = 0;
++    int64_t m_budgetLimit = ScriptLimits::kFrameTime;
++    bool m_interrupted = false;
++    int m_overruns = 0;
++    /** too many overruns, or the engine is stopping: no script code runs any more */
++    bool m_disabled = false;
++    /** a promise chain never settled: its jobs stay queued and are freed with the runtime */
++    bool m_jobsStopped = false;
++    int64_t m_loadTime = 0;
++    size_t m_queuedCount = 0;
++    /** LWE_DEBUG_SCRIPT=1 logs at exit how close the scripts came to the limits */
++    struct {
++	int64_t started = 0, load = 0, frame = 0, memory = 0;
++	unsigned ticks = 0;
++    } m_usage;
 +    /**
 +     * Property scripts whose init() and applyUserProperties() still have to run. They run on the first tick,
 +     * once every layer of the scene exists, so getLayer() in init() finds layers declared after the script's own.
@@ -9914,12 +11619,15 @@ index 8fba5b7f..4daa22f0 100644
 +    /** Compiles and runs a script as an ES module and returns its namespace, or undefined on failure */
 +    JSValue loadModule (const std::string& key, const std::string& source);
 +    /** Calls one of a module's exported functions with `thisLayer` pointing at the module's own layer */
-+    JSValue callModule (LoadedModule& module, const char* name, int argc, JSValue argv[]);
++    JSValue callModule (const ModulePtr& module, const char* name, int argc, JSValue argv[]);
++    /** Stores what a script returned in its property; false (and logged) when it is no usable value */
++    bool storeResult (LoadedModule& module, JSValue result, const char* function);
 +    /** Points thisLayer, thisObject and getAnimation () at a module before any of its code runs */
-+    void enterModule (LoadedModule& module);
++    void enterModule (const ModulePtr& module);
 +    /** Builds the property's keyframe animation, if it has one */
 +    JSValue createAnimation (const std::string& key, const DynamicValue& value);
-+
+ 
+-    LoadedModule* m_runningModule = nullptr;
 +    /**
 +     * What the scripts were last told, so each media event only fires when its own data changed. Position polls
 +     * (every 2 s) used to re-send mediaThumbnailChanged too, which restarts cover transitions.
@@ -9956,7 +11664,7 @@ index 8fba5b7f..4daa22f0 100644
 +    void sendCursorEvent (ScriptableObject* object, CursorEvent event);
 +    /** layer id -> layer, for layers with a cursor handler; rebuilt when the set of scripts changes */
 +    std::map<int, ScriptableObject*> m_cursorLayers = {};
-+    size_t m_cursorScannedModules = 0;
++    std::shared_ptr<const ModuleList> m_cursorScannedModules;
 +    std::vector<ScriptableObject*> m_cursorHover = {};
 +    std::vector<ScriptableObject*> m_cursorPressed = {};
 +    bool m_cursorWasDown = false;
@@ -9967,10 +11675,26 @@ index 8fba5b7f..4daa22f0 100644
      ScriptLayerHandle m_nextLayerId = 1;
      bool m_layerRegistryReady = false;
 diff --git a/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp b/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
-index f25e7882..bc1fd80b 100644
+index f25e7882..33259741 100644
 --- a/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
 +++ b/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
-@@ -58,7 +58,8 @@ JSValue scriptpropertiescreator_add (JSContext* ctx, JSValueConst this_val, int
+@@ -21,9 +21,13 @@ struct OpaqueScriptProperties {
+ };
+ 
+ JSValue scriptproperties_property_get (JSContext* ctx, JSValueConst obj_val, JSAtom atom, JSValueConst receiver) {
+-    JSClassID classId = 0;
++    auto* container = static_cast<OpaqueScriptPropertiesInstance*> (
++	JS_GetOpaque2 (ctx, obj_val, ScriptEngine::from (ctx).getClassIds ().properties)
++    );
+ 
+-    auto* container = static_cast<OpaqueScriptPropertiesInstance*> (JS_GetAnyOpaque (obj_val, &classId));
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     const char* name = JS_AtomToCString (ctx, atom);
+ 
+@@ -58,12 +62,19 @@ JSValue scriptpropertiescreator_add (JSContext* ctx, JSValueConst this_val, int
      // no need to do anything, any add call should just return itself
      // we'll set them either way as what comes in the DynamicValue
      // TODO: PROPERLY IMPLEMENT THIS CHAIN AT SOME POINT
@@ -9980,7 +11704,81 @@ index f25e7882..bc1fd80b 100644
  }
  
  JSValue scriptpropertiescreator_finish (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-@@ -169,8 +170,10 @@ ScriptPropertiesObject::ScriptPropertiesObject (ScriptEngine& engine, Render::Wa
+-    JSClassID classId = 0;
+-    const auto container = static_cast<OpaqueScriptProperties*> (JS_GetAnyOpaque (this_val, &classId));
++    // the creator's prototype hands this method to scripts, which can call it on any object
++    const auto* container = static_cast<OpaqueScriptProperties*> (
++	JS_GetOpaque2 (ctx, this_val, ScriptEngine::from (ctx).getClassIds ().creator)
++    );
++
++    if (container == nullptr) {
++	return JS_EXCEPTION;
++    }
+ 
+     // get all the properties and set the right values
+     const auto* module = container->object.getEngine ().getRunningModule ();
+@@ -74,6 +85,11 @@ JSValue scriptpropertiescreator_finish (JSContext* ctx, JSValueConst this_val, i
+ 
+     // create a new object based off the properties in the dynamic value and call it a day
+     JSValue result = JS_NewObjectClass (ctx, container->object.getPropertiesClassId ());
++
++    if (JS_IsException (result)) {
++	return result;
++    }
++
+     JS_SetOpaque (
+ 	result,
+ 	new OpaqueScriptPropertiesInstance { .object = container->object,
+@@ -84,15 +100,15 @@ JSValue scriptpropertiescreator_finish (JSContext* ctx, JSValueConst this_val, i
+ }
+ 
+ void scriptpropertiescreator_finalizer (JSRuntime* rt, JSValueConst val) {
+-    JSClassID classId = 0;
+-
+-    delete static_cast<OpaqueScriptProperties*> (JS_GetAnyOpaque (val, &classId));
++    delete static_cast<OpaqueScriptProperties*> (
++	JS_GetOpaque (val, ScriptEngine::from (rt).getClassIds ().creator)
++    );
+ }
+ 
+ void scriptproperties_finalizer (JSRuntime* rt, JSValueConst val) {
+-    JSClassID classId = 0;
+-
+-    delete static_cast<OpaqueScriptPropertiesInstance*> (JS_GetAnyOpaque (val, &classId));
++    delete static_cast<OpaqueScriptPropertiesInstance*> (
++	JS_GetOpaque (val, ScriptEngine::from (rt).getClassIds ().properties)
++    );
+ }
+ 
+ JSValue
+@@ -105,6 +121,10 @@ scriptpropertiescreator_create (JSContext* ctx, JSValueConst this_val, int argc,
+ 
+     JSValue creator = JS_NewObjectClass (ctx, instance->second.getCreatorClassId ());
+ 
++    if (JS_IsException (creator)) {
++	return creator;
++    }
++
+     // setup the current script properties creator
+     JS_SetOpaque (creator, new OpaqueScriptProperties { .object = instance->second });
+ 
+@@ -126,6 +146,7 @@ ScriptPropertiesObject::ScriptPropertiesObject (ScriptEngine& engine, Render::Wa
+     };
+     JS_NewClassID (this->m_engine.getRuntime (), &this->m_creatorClassId);
+     JS_NewClass (this->m_engine.getRuntime (), this->m_creatorClassId, &this->m_creatorDefinition);
++    this->m_engine.getClassIds ().creator = this->m_creatorClassId;
+     this->m_creatorPrototype = JS_NewObject (this->m_engine.getContext ());
+ 
+     this->m_propertiesDefinition = {
+@@ -135,6 +156,7 @@ ScriptPropertiesObject::ScriptPropertiesObject (ScriptEngine& engine, Render::Wa
+     };
+     JS_NewClassID (this->m_engine.getRuntime (), &this->m_propertiesClassId);
+     JS_NewClass (this->m_engine.getRuntime (), this->m_propertiesClassId, &this->m_propertiesDefinition);
++    this->m_engine.getClassIds ().properties = this->m_propertiesClassId;
+     this->m_propertiesPrototype = JS_NewObject (this->m_engine.getContext ());
+ 
+     JS_DupValue (this->m_engine.getContext (), this->m_propertiesPrototype);
+@@ -169,8 +191,10 @@ ScriptPropertiesObject::ScriptPropertiesObject (ScriptEngine& engine, Render::Wa
      JS_DefinePropertyValueStr (
  	this->m_engine.getContext (), this->m_engine.getGlobalThis (), "createScriptProperties",
  	JS_NewCFunctionMagic (
@@ -9994,15 +11792,21 @@ index f25e7882..bc1fd80b 100644
  	JS_PROP_ENUMERABLE
      );
 diff --git a/src/WallpaperEngine/Scripting/ScriptableObject.cpp b/src/WallpaperEngine/Scripting/ScriptableObject.cpp
-index bfd4be81..55fde1b9 100644
+index bfd4be81..ac8ae653 100644
 --- a/src/WallpaperEngine/Scripting/ScriptableObject.cpp
 +++ b/src/WallpaperEngine/Scripting/ScriptableObject.cpp
-@@ -14,6 +14,18 @@ ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& obj
+@@ -14,6 +14,24 @@ ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& obj
      this->registerProperty ("scale", *object.groupScale->value);
      this->registerProperty ("angles", *object.groupAngles->value);
      this->registerProperty ("visible", *object.groupVisible->value);
 +    // layer.solid: a script hides a layer from the cursor with it (Sonic's player turns faded-out buttons off)
 +    this->registerProperty ("solid", this->m_solid);
++}
++
++ScriptableObject::~ScriptableObject () {
++    // a layer can go while its scripts are loaded (its setup failed) and while others still hold its layer object
++    *this->m_scriptHandle = nullptr;
++    this->getScene ().getScriptEngine ().forgetObject (*this);
 +}
 +
 +bool ScriptableObject::isSolid () const {
@@ -10016,7 +11820,7 @@ index bfd4be81..55fde1b9 100644
  }
  
  DynamicValue& ScriptableObject::getProperty (const std::string& name) {
-@@ -31,6 +43,21 @@ const std::map<std::string, ScriptableObject::PropertyEntry>& ScriptableObject::
+@@ -31,6 +49,21 @@ const std::map<std::string, ScriptableObject::PropertyEntry>& ScriptableObject::
  }
  
  void ScriptableObject::registerProperty (const std::string& name, DynamicValue& value) {
@@ -10031,7 +11835,7 @@ index bfd4be81..55fde1b9 100644
 +	 * Images and texts register their own copy of visible/origin/scale/angles after this base class did with
 +	 * the generic one. The renderer reads the layer's own copy, so that one has to be what scripts drive.
 +	 */
-+	this->getScene ().getScriptEngine ().dropScript (existing->second.key);
++	this->getScene ().getScriptEngine ().dropScript (existing->second.key, *this);
 +	this->m_properties.erase (existing);
 +    }
 +
@@ -10039,13 +11843,32 @@ index bfd4be81..55fde1b9 100644
  	name, PropertyEntry { .key = name + "_" + std::to_string (this->getId ()), .value = value }
      );
 diff --git a/src/WallpaperEngine/Scripting/ScriptableObject.h b/src/WallpaperEngine/Scripting/ScriptableObject.h
-index 3d658938..e29b6707 100644
+index 3d658938..7182faed 100644
 --- a/src/WallpaperEngine/Scripting/ScriptableObject.h
 +++ b/src/WallpaperEngine/Scripting/ScriptableObject.h
-@@ -21,10 +21,22 @@ public:
+@@ -2,6 +2,8 @@
+ #include "WallpaperEngine/Data/Model/Types.h"
+ #include "WallpaperEngine/Render/CObject.h"
+ 
++#include <memory>
++
+ namespace WallpaperEngine::Render::Wallpapers {
+ class CScene;
+ }
+@@ -15,16 +17,33 @@ public:
+     };
+ 
+     ScriptableObject (Wallpapers::CScene& scene, const Object& object);
+-    virtual ~ScriptableObject () = default;
++    ~ScriptableObject () override;
+ 
+     DynamicValue& getProperty (const std::string& name);
  
      const std::map<std::string, PropertyEntry>& getProperties () const;
  
++    /** What script objects reach this layer through; it reads nullptr once the layer is deleted */
++    [[nodiscard]] const std::shared_ptr<ScriptableObject*>& getScriptHandle () const { return this->m_scriptHandle; }
++
 +    /** Receives cursor events: the layer's "solid" flag, which scripts can change */
 +    [[nodiscard]] bool isSolid () const;
 +    /** The layer's own visible flag (its live value, scripts included) */
@@ -10060,6 +11883,8 @@ index 3d658938..e29b6707 100644
      void registerProperty (const std::string& name, DynamicValue& value);
  
  private:
++    /** declared first: registering a property already runs the script on it */
++    std::shared_ptr<ScriptableObject*> m_scriptHandle = std::make_shared<ScriptableObject*> (this);
      std::map<std::string, PropertyEntry> m_properties;
 +    /** declared before use: the constructor registers it */
 +    DynamicValue m_solid {getObject ().solid};
@@ -10067,10 +11892,10 @@ index 3d658938..e29b6707 100644
  }
 \ No newline at end of file
 diff --git a/src/WallpaperEngine/Scripting/resources/builtins.js b/src/WallpaperEngine/Scripting/resources/builtins.js
-index fa05f401..65ef4fe0 100644
+index fa05f401..911bdd2b 100644
 --- a/src/WallpaperEngine/Scripting/resources/builtins.js
 +++ b/src/WallpaperEngine/Scripting/resources/builtins.js
-@@ -1,16 +1,412 @@
+@@ -1,16 +1,418 @@
  globalThis.__intervals = Object.create(null);
 -globalThis.localStorage = globalThis.localStorage || {
 -  __data: Object.create(null),
@@ -10117,12 +11942,18 @@ index fa05f401..65ef4fe0 100644
 +    return data;
 +  };
 +  const save = function () {
-+    if (typeof __storageWrite === 'function') __storageWrite(JSON.stringify(data));
++    return typeof __storageWrite === 'function' ? __storageWrite(JSON.stringify(data)) : false;
 +  };
 +  const has = function (key) { return Object.prototype.hasOwnProperty.call(load(), key); };
 +  const storage = {
 +    get(key) { key = String(key); return has(key) ? decode(data[key]) : null; },
-+    set(key, value) { load()[String(key)] = encode(value); save(); },
++    set(key, value) {
++      key = String(key);
++      const all = load(), had = has(key), old = all[key];
++      all[key] = encode(value);
++      // null: over the size limit. The value goes again, or nothing after it could be saved either
++      if (save() === null) { if (had) all[key] = old; else delete all[key]; }
++    },
 +    delete(key) { key = String(key); if (has(key)) { delete data[key]; save(); } },
 +    remove(key) { this.delete(key); },
 +    clear() { data = Object.create(null); save(); },

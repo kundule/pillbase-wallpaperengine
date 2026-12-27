@@ -3,7 +3,25 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-27, round 28: shader text freed, sounds read from disk, web start crash fixed, pkgrel 28 INSTALLED and user-confirmed)
+## START HERE (2026-12-27, round 29: script security, pkgrel 29, reviewed and built, pending `sudo pacman -U`)
+Source: ~/Ricelin/break-it-2026-12-27/engine.md findings C1, C2, C3 and H1-H4. Parser, shader and web findings are open.
+- C1: every scene, layer, vector, sound, input and script property function checks the class of `this` and of its
+  arguments (JS_GetOpaque2) and throws a TypeError. Layers hold a handle that empties when the layer is deleted. Sound
+  objects have a class id per scene: before, with two scenes in one process, another object could pass as a sound.
+- C2/C3: scripts are shared_ptr (LoadedModule); tick and the event loops walk a snapshot. ~ScriptableObject calls
+  ScriptEngine::forgetObject, so a layer whose setup () fails takes its scripts with it.
+- Limits (ScriptLimits in ScriptEngine.h, CScene.h, VectorAdapter): 5 s CPU for one script to load/start, 2 s CPU for
+  all scripts of a frame, 3 overruns stop all scripts of the scene, 256 MB, 1 MB stack, 1000 created layers at a time
+  (5000 built, + 1 per second), 200000 vectors, 5 MB localStorage. Persona 5: 16-20 ms load, 20 ms frame, 9 MB.
+  LWE_DEBUG_SCRIPT=1 prints what a scene used when the engine closes.
+- SIGTERM/SIGINT: if the engine has not closed after 5 s, SIGALRM ends it (exit 142).
+- A script returning a value that does not fit its property is logged and stopped; before, it ended the wallpaper.
+- Open: a loop inside one built-in QuickJS call ('x'.repeat, indexOf on a huge length) never reaches the time check, so
+  the picture freezes until SIGTERM. Needs a change in the quickjs submodule. localStorage limits size, not write rate.
+- Two scenes in one process checked on two hidden screens (x_sound_this): old code crashes, new one refuses every call.
+- Check: S=<empty folder> tools/offscreen/scripts/check.sh <engine folder>. x_native_len and x_native_repeat fail (above).
+
+## Previous START HERE (2026-12-27, round 28: shader text freed, sounds read from disk, web start crash fixed, pkgrel 28 INSTALLED and user-confirmed)
 - Shader source text is freed once a pass is translated (Shader::releaseSource in CPass::setupShaders); parameters,
   combos and default textures stay. Nothing read the text later.
 - Sounds in a package are read from the disk as they play: AssetLocator::stream -> PackageAdapter::stream ->
