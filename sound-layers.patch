@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3de95dee..ba571761 100644
+index 3de95dee..9aa7ea76 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -434,6 +434,7 @@ set(COMMON_SOURCES
@@ -10,7 +10,15 @@ index 3de95dee..ba571761 100644
      src/WallpaperEngine/Render/Objects/CSound.h
      src/WallpaperEngine/Render/Objects/CSound.cpp
      src/WallpaperEngine/Render/Objects/CParticle.h
-@@ -689,6 +690,10 @@ add_executable(linux-wallpaperengine
+@@ -478,6 +479,7 @@ set(COMMON_SOURCES
+     src/WallpaperEngine/Data/Utils/TypeCaster.h
+     src/WallpaperEngine/Data/Utils/BinaryReader.cpp
+     src/WallpaperEngine/Data/Utils/BinaryReader.h
++    src/WallpaperEngine/Data/Utils/FileSectionStream.h
+     src/WallpaperEngine/Data/Utils/MemoryStream.h
+     src/WallpaperEngine/Data/Utils/SFINAE.h
+     src/WallpaperEngine/Data/Parsers/DynamicValueParser.h
+@@ -689,6 +691,10 @@ add_executable(linux-wallpaperengine
      src/main.cpp)
  
  target_link_libraries (linux-wallpaperengine PUBLIC linux-wallpaperengine-lib)
@@ -210,7 +218,7 @@ index 6a73fe92..620981fd 100644
              .take = false,
              .delay = 5,
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..985e5999 100644
+index c9107afc..148188b2 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
 @@ -25,6 +25,10 @@
@@ -224,7 +232,25 @@ index c9107afc..985e5999 100644
  #include <unistd.h>
  #define STB_IMAGE_WRITE_IMPLEMENTATION
  #include <stb_image_write.h>
-@@ -225,6 +229,7 @@ void WallpaperApplication::loadBackgrounds () {
+@@ -71,6 +75,17 @@ WallpaperApplication::WallpaperApplication (ApplicationContext& context) : m_con
+ }
+ 
+ void WallpaperApplication::initializeSubsystems () {
++    // The browser starts its helpers by running this program again with --type=..., and they come through here before
++    // CEF takes over. Its zygote ends itself when it finds a second thread, and the cover download is one: every web
++    // wallpaper died at start while a player with a cover from the internet was on.
++    const auto argc = this->m_context.getArgc ();
++    const auto argv = this->m_context.getArgv ();
++
++    if (std::any_of (argv + 1, argv + argc, [] (const char* arg) { return std::string_view (arg).starts_with ("--type="); })) {
++	m_mediaSource = std::make_unique<WallpaperEngine::Media::NoMediaSource> ();
++	return;
++    }
++
+     // initialize player dbus (update every 2 seconds)
+     m_mediaSource = std::make_unique<WallpaperEngine::Media::DBusMediaSource> (std::chrono::milliseconds (2000));
+ }
+@@ -225,6 +240,7 @@ void WallpaperApplication::loadBackgrounds () {
  
  ProjectUniquePtr WallpaperApplication::loadBackground (const std::string& bg) {
      auto container = this->setupAssetLocator (bg);
@@ -232,7 +258,7 @@ index c9107afc..985e5999 100644
      auto json = WallpaperEngine::Data::JSON::JSON::parse (container->readString ("project.json"));
  
      // when a background is loaded, reset the screenshot variables
-@@ -575,7 +580,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
+@@ -575,7 +591,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
  
  	// bind the wallpaper's FBO to read from it directly
  	// this is more reliable than the default framebuffer on some drivers (NVIDIA/Wayland)
@@ -241,7 +267,7 @@ index c9107afc..985e5999 100644
  
  	// ensure rendering is complete before reading
  	glFinish ();
-@@ -857,11 +862,16 @@ void WallpaperApplication::render () {
+@@ -857,11 +873,16 @@ void WallpaperApplication::render () {
      static struct tm* timeinfo;
  
      if (this->m_isPaused) {
@@ -261,7 +287,7 @@ index c9107afc..985e5999 100644
  
  	// account for paused duration in playlist timers
  	const auto pausedNow = std::chrono::steady_clock::now ();
-@@ -927,14 +937,14 @@ void WallpaperApplication::render () {
+@@ -927,14 +948,14 @@ void WallpaperApplication::render () {
  	    }
  	}
  #endif /* DEMOMODE */
@@ -280,7 +306,7 @@ index c9107afc..985e5999 100644
      }
  
      this->updatePlaylists ();
-@@ -958,6 +968,28 @@ void WallpaperApplication::cleanup () {
+@@ -958,6 +979,28 @@ void WallpaperApplication::cleanup () {
      close_encoder ();
  #endif /* DEMOMODE */
  
@@ -309,7 +335,7 @@ index c9107afc..985e5999 100644
      SDL_Quit ();
  }
  
-@@ -969,6 +1001,76 @@ void WallpaperApplication::show () {
+@@ -969,6 +1012,76 @@ void WallpaperApplication::show () {
      cleanup ();
  }
  
@@ -433,12 +459,35 @@ index 1d1302a9..5e08a5c1 100644
      GLuint m_destinationFramebuffer = 0;
  };
  } // namespace WallpaperEngine::Application
+diff --git a/src/WallpaperEngine/Assets/AssetLocator.cpp b/src/WallpaperEngine/Assets/AssetLocator.cpp
+index 8d092d25..6adaef96 100644
+--- a/src/WallpaperEngine/Assets/AssetLocator.cpp
++++ b/src/WallpaperEngine/Assets/AssetLocator.cpp
+@@ -87,6 +87,14 @@ ReadStreamSharedPtr AssetLocator::read (const std::filesystem::path& path) const
+     }
+ }
+ 
++ReadStreamSharedPtr AssetLocator::stream (const std::filesystem::path& path) const {
++    try {
++	return this->m_filesystem->stream (path);
++    } catch (std::filesystem::filesystem_error& base) {
++	throw AssetLoadException (base);
++    }
++}
++
+ std::filesystem::path AssetLocator::physicalPath (const std::filesystem::path& path) const {
+     try {
+ 	return this->m_filesystem->physicalPath (path);
 diff --git a/src/WallpaperEngine/Assets/AssetLocator.h b/src/WallpaperEngine/Assets/AssetLocator.h
-index 3583b79e..4091cff1 100644
+index 3583b79e..305277aa 100644
 --- a/src/WallpaperEngine/Assets/AssetLocator.h
 +++ b/src/WallpaperEngine/Assets/AssetLocator.h
-@@ -17,10 +17,15 @@ public:
+@@ -15,12 +15,19 @@ public:
+     ReadStreamSharedPtr texture (const std::filesystem::path& filename) const;
+     std::string readString (const std::filesystem::path& filename) const;
      ReadStreamSharedPtr read (const std::filesystem::path& path) const;
++    /** read () for long files that are used bit by bit, like sounds: not kept in memory */
++    ReadStreamSharedPtr stream (const std::filesystem::path& path) const;
      std::filesystem::path physicalPath (const std::filesystem::path& path) const;
  
 +    /** Path of the wallpaper this reads from: tells apart files of the same name in different wallpapers */
@@ -454,25 +503,29 @@ index 3583b79e..4091cff1 100644
  
  using AssetLocatorUniquePtr = std::unique_ptr<AssetLocator>;
 diff --git a/src/WallpaperEngine/Audio/AudioStream.cpp b/src/WallpaperEngine/Audio/AudioStream.cpp
-index 2df7b591..c5545c58 100644
+index 2df7b591..5b201e04 100644
 --- a/src/WallpaperEngine/Audio/AudioStream.cpp
 +++ b/src/WallpaperEngine/Audio/AudioStream.cpp
-@@ -30,6 +30,14 @@ int audio_read_thread (void* arg) {
- 	    continue;
- 	}
- 
-+	// playlist mode: the track was read to the end, wait until it is rearmed before queueing it again
-+	if (stream->isAtEnd ()) {
-+	    SDL_LockMutex (waitMutex);
-+	    SDL_CondWaitTimeout (stream->getWaitCondition (), waitMutex, 20);
+@@ -25,7 +25,17 @@ int audio_read_thread (void* arg) {
+ 	    || (stream->getQueuePacketCount () > MIN_FRAMES
+ 		&& (av_q2d (stream->getTimeBase ()) * stream->getQueueDuration () > 1.0))) {
+ 	    SDL_LockMutex (waitMutex);
+-	    SDL_CondWaitTimeout (stream->getWaitCondition (), waitMutex, 10);
++	    // there is a second of sound left, or the stream is paused and wakes this thread when it goes on. Looking
++	    // every 10 ms cost a scene with 61 songs thousands of wakeups per second for one that plays
++	    SDL_CondWaitTimeout (stream->getWaitCondition (), waitMutex, stream->isPaused () ? 250 : 50);
 +	    SDL_UnlockMutex (waitMutex);
 +	    continue;
 +	}
 +
- 	ret = av_read_frame (stream->getFormatContext (), packet);
- 
- 	if (ret == AVERROR_EOF) {
-@@ -37,8 +45,12 @@ int audio_read_thread (void* arg) {
++	// playlist mode: the track was read to the end, wait until it is rearmed before queueing it again
++	if (stream->isAtEnd ()) {
++	    SDL_LockMutex (waitMutex);
++	    SDL_CondWaitTimeout (stream->getWaitCondition (), waitMutex, stream->isPaused () ? 250 : 20);
+ 	    SDL_UnlockMutex (waitMutex);
+ 	    continue;
+ 	}
+@@ -37,8 +47,12 @@ int audio_read_thread (void* arg) {
  	    avformat_seek_file (stream->getFormatContext (), stream->getAudioStream (), 0, 0, 0, ~AVSEEK_FLAG_FRAME);
  	    avcodec_flush_buffers (stream->getContext ());
  
@@ -487,7 +540,7 @@ index 2df7b591..c5545c58 100644
  		ret = 0;
  	    }
  
-@@ -367,12 +379,13 @@ bool AudioStream::doQueue (AVPacket* pkt) {
+@@ -367,12 +381,13 @@ bool AudioStream::doQueue (AVPacket* pkt) {
      return true;
  }
  
@@ -503,7 +556,7 @@ index 2df7b591..c5545c58 100644
  #if FF_API_FIFO_OLD_API
  	int ret = -1;
  
-@@ -392,14 +405,19 @@ void AudioStream::dequeuePacket () {
+@@ -392,14 +407,19 @@ void AudioStream::dequeuePacket () {
  	    // move the reference and free the old one
  	    av_packet_move_ref (this->m_decodePacket, entry.packet);
  	    av_packet_free (&entry.packet);
@@ -527,7 +580,7 @@ index 2df7b591..c5545c58 100644
  }
  
  AVCodecContext* AudioStream::getContext () const { return this->m_context; }
-@@ -414,6 +432,18 @@ void AudioStream::setRepeat (const bool newRepeat) { this->m_repeat = newRepeat;
+@@ -414,6 +434,27 @@ void AudioStream::setRepeat (const bool newRepeat) { this->m_repeat = newRepeat;
  
  bool AudioStream::isRepeat () const { return this->m_repeat; }
  
@@ -541,12 +594,29 @@ index 2df7b591..c5545c58 100644
 +
 +bool AudioStream::hasFinished () const { return this->m_atEnd && this->isQueueEmpty (); }
 +
-+void AudioStream::rearm () { this->m_atEnd = false; }
++void AudioStream::rearm () {
++    this->m_atEnd = false;
++    this->wakeReader ();
++}
++
++void AudioStream::wakeReader () const {
++    if (this->m_queue != nullptr && this->m_queue->wait != nullptr) {
++	SDL_CondSignal (this->m_queue->wait);
++    }
++}
 +
  ReadStreamSharedPtr& AudioStream::getBuffer () { return this->m_buffer; }
  
  SDL_cond* AudioStream::getWaitCondition () const { return this->m_queue->wait; }
-@@ -489,7 +519,9 @@ int AudioStream::resampleAudio (uint8_t* out_buf, const int out_size) {
+@@ -443,6 +484,7 @@ void AudioStream::stop () {
+ 
+     // stop the threads running
+     this->m_initialized = false;
++    this->wakeReader ();
+ }
+ 
+ int AudioStream::resampleAudio (uint8_t* out_buf, const int out_size) {
+@@ -489,7 +531,9 @@ int AudioStream::resampleAudio (uint8_t* out_buf, const int out_size) {
  
      out_nb_channels = av_get_channel_layout_nb_channels (out_channel_layout);
  #else
@@ -557,7 +627,7 @@ index 2df7b591..c5545c58 100644
  #endif
      ret = av_samples_alloc_array_and_samples (
  	&resampled_data, &out_linesize, out_nb_channels, out_nb_samples, this->m_audioContext.getFormat (), 0
-@@ -567,11 +599,9 @@ int AudioStream::resampleAudio (uint8_t* out_buf, const int out_size) {
+@@ -567,11 +611,9 @@ int AudioStream::resampleAudio (uint8_t* out_buf, const int out_size) {
  }
  
  int AudioStream::decodeFrame (uint8_t* audioBuffer, const int bufferSize) {
@@ -570,7 +640,7 @@ index 2df7b591..c5545c58 100644
  	    int got_frame = 0;
  	    int ret = avcodec_receive_frame (this->getContext (), this->m_decodeFrame);
  
-@@ -590,11 +620,11 @@ int AudioStream::decodeFrame (uint8_t* audioBuffer, const int bufferSize) {
+@@ -590,11 +632,11 @@ int AudioStream::decodeFrame (uint8_t* audioBuffer, const int bufferSize) {
  
  	    if (this->m_decodePacket->size < 0) {
  		// if error, skip frame
@@ -584,7 +654,7 @@ index 2df7b591..c5545c58 100644
  	    int data_size = 0;
  
  	    if (got_frame) {
-@@ -613,12 +643,24 @@ int AudioStream::decodeFrame (uint8_t* audioBuffer, const int bufferSize) {
+@@ -613,12 +655,28 @@ int AudioStream::decodeFrame (uint8_t* audioBuffer, const int bufferSize) {
  	    av_packet_unref (this->m_decodePacket);
  	}
  
@@ -606,7 +676,11 @@ index 2df7b591..c5545c58 100644
 \ No newline at end of file
 +AudioContext& AudioStream::getAudioContext () const { return this->m_audioContext; }
 +
-+void AudioStream::setPaused (bool paused) { this->m_paused = paused; }
++void AudioStream::setPaused (bool paused) {
++    if (this->m_paused.exchange (paused) && !paused) {
++	this->wakeReader ();
++    }
++}
 +
 +bool AudioStream::isPaused () const { return this->m_paused; }
 +
@@ -614,7 +688,7 @@ index 2df7b591..c5545c58 100644
 +
 +float AudioStream::getGain () const { return this->m_gain; }
 diff --git a/src/WallpaperEngine/Audio/AudioStream.h b/src/WallpaperEngine/Audio/AudioStream.h
-index 7b2bb7ef..39842f95 100644
+index 7b2bb7ef..ded707df 100644
 --- a/src/WallpaperEngine/Audio/AudioStream.h
 +++ b/src/WallpaperEngine/Audio/AudioStream.h
 @@ -1,5 +1,6 @@
@@ -656,7 +730,7 @@ index 7b2bb7ef..39842f95 100644
      /**
       * Stops decoding and playback of the stream
       */
-@@ -131,6 +148,17 @@ public:
+@@ -131,7 +148,20 @@ public:
       */
      int decodeFrame (uint8_t* audioBuffer, int bufferSize);
  
@@ -672,9 +746,12 @@ index 7b2bb7ef..39842f95 100644
 +    [[nodiscard]] float getGain () const;
 +
  private:
++    /** Ends the reader thread's wait early */
++    void wakeReader () const;
      /**
       * Initializes ffmpeg to read the given file
-@@ -163,8 +191,14 @@ private:
+      *
+@@ -163,8 +193,14 @@ private:
      AudioContext& m_audioContext;
      /** If this stream was properly initialized or not */
      bool m_initialized = false;
@@ -689,7 +766,7 @@ index 7b2bb7ef..39842f95 100644
      /** The codec context that contains the original audio format information */
      AVCodecContext* m_context = nullptr;
      /** The format context that controls how data is read off the file */
-@@ -180,6 +214,8 @@ private:
+@@ -180,6 +216,8 @@ private:
  
      /** The packet used while decoding this stream */
      AVPacket* m_decodePacket = nullptr;
@@ -1260,6 +1337,273 @@ index c108a0df..67c18f48 100644
                  }
              },
              .objects = parseObjects (objects, project),
+diff --git a/src/WallpaperEngine/Data/Utils/FileSectionStream.h b/src/WallpaperEngine/Data/Utils/FileSectionStream.h
+new file mode 100644
+index 00000000..bb6c959b
+--- /dev/null
++++ b/src/WallpaperEngine/Data/Utils/FileSectionStream.h
+@@ -0,0 +1,111 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <filesystem>
++#include <istream>
++#include <streambuf>
++
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace WallpaperEngine::Data::Utils {
++/**
++ * Reads one part of a file from the disk as it is asked for, through a handle of its own: nothing is shared with other
++ * streams on the same file, so each may live on another thread.
++ */
++class FileSectionStream final : public std::istream {
++public:
++    FileSectionStream (const std::filesystem::path& path, const off_t begin, const off_t length) :
++	std::istream (nullptr), m_section (path, begin, length) {
++	this->rdbuf (&this->m_section);
++
++	if (!this->isOpen ()) {
++	    this->setstate (std::ios::failbit);
++	}
++    }
++
++    [[nodiscard]] bool isOpen () const { return this->m_section.handle >= 0; }
++    /** @return Details of the file that was opened, whatever is at its path by now */
++    [[nodiscard]] bool status (struct stat& out) const {
++	return this->isOpen () && fstat (this->m_section.handle, &out) == 0;
++    }
++
++private:
++    class Section final : public std::streambuf {
++    public:
++	Section (const std::filesystem::path& path, const off_t begin, const off_t length) :
++	    handle (::open (path.c_str (), O_RDONLY | O_CLOEXEC)), m_begin (begin), m_length (length) { }
++	~Section () override {
++	    if (this->handle >= 0) {
++		::close (this->handle);
++	    }
++	}
++	Section (const Section&) = delete;
++	Section& operator= (const Section&) = delete;
++
++	const int handle;
++
++    protected:
++	int_type underflow () override {
++	    if (this->gptr () < this->egptr ()) {
++		return traits_type::to_int_type (*this->gptr ());
++	    }
++
++	    const auto want = std::min<off_t> (this->m_buffer.size (), this->m_length - this->m_next);
++
++	    if (this->handle < 0 || want <= 0) {
++		return traits_type::eof ();
++	    }
++
++	    ssize_t got;
++
++	    do {
++		got = ::pread (this->handle, this->m_buffer.data (), want, this->m_begin + this->m_next);
++	    } while (got < 0 && errno == EINTR);
++
++	    if (got <= 0) {
++		return traits_type::eof ();
++	    }
++
++	    this->m_next += got;
++	    this->setg (this->m_buffer.data (), this->m_buffer.data (), this->m_buffer.data () + got);
++
++	    return traits_type::to_int_type (*this->gptr ());
++	}
++
++	pos_type seekoff (const off_type off, const std::ios_base::seekdir dir, std::ios_base::openmode) override {
++	    const off_type current = this->m_next - (this->egptr () - this->gptr ());
++	    const off_type base = dir == std::ios_base::beg ? 0 : dir == std::ios_base::cur ? current : this->m_length;
++	    const off_type target = base + off;
++
++	    if (target < 0 || target > this->m_length) {
++		return pos_type (off_type (-1));
++	    }
++
++	    // tellg () comes here too: what is buffered stays when the position does
++	    if (target != current) {
++		this->m_next = target;
++		this->setg (nullptr, nullptr, nullptr);
++	    }
++
++	    return pos_type (target);
++	}
++
++	pos_type seekpos (const pos_type position, const std::ios_base::openmode which) override {
++	    return this->seekoff (off_type (position), std::ios_base::beg, which);
++	}
++
++    private:
++	const off_t m_begin;
++	const off_t m_length;
++	/** Position in the section right after the buffered bytes */
++	off_t m_next = 0;
++	std::array<char, 16384> m_buffer {};
++    };
++
++    Section m_section;
++};
++} // namespace WallpaperEngine::Data::Utils
+diff --git a/src/WallpaperEngine/FileSystem/Adapters/Package.cpp b/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
+index fb34be60..37011ef1 100644
+--- a/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
++++ b/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
+@@ -6,6 +6,7 @@
+ #include "WallpaperEngine/Assets/AssetLoadException.h"
+ #include "WallpaperEngine/Data/Parsers/PackageParser.h"
+ #include "WallpaperEngine/Data/Utils/BinaryReader.h"
++#include "WallpaperEngine/Data/Utils/FileSectionStream.h"
+ #include "WallpaperEngine/Data/Utils/MemoryStream.h"
+ 
+ #include <algorithm>
+@@ -34,6 +35,29 @@ ReadStreamSharedPtr PackageAdapter::open (const std::filesystem::path& path) con
+     return std::make_shared<MemoryStream> (std::move (buffer), it->get ()->length);
+ }
+ 
++ReadStreamSharedPtr PackageAdapter::stream (const std::filesystem::path& path) const {
++    const auto it = std::ranges::find_if (this->package->files, [&path] (const auto& entry) {
++	return entry->filename == path.string ();
++    });
++
++    if (it == this->package->files.end ()) {
++	throw std::filesystem::filesystem_error ("Cannot find file", path, std::error_code ());
++    }
++
++    const auto begin = static_cast<off_t> (this->package->baseOffset) + it->get ()->offset;
++    auto section = std::make_shared<FileSectionStream> (this->file, begin, it->get ()->length);
++    struct stat now {};
++
++    // no file handles left, or Steam replaced the package since: the handle that is still open has the right contents
++    if (!section->status (now) || now.st_dev != this->status.st_dev || now.st_ino != this->status.st_ino
++	|| now.st_size != this->status.st_size || now.st_mtim.tv_sec != this->status.st_mtim.tv_sec
++	|| now.st_mtim.tv_nsec != this->status.st_mtim.tv_nsec) {
++	return this->open (path);
++    }
++
++    return section;
++}
++
+ bool PackageAdapter::exists (const std::filesystem::path& path) const {
+     for (const auto& file : this->package->files) {
+ 	if (file->filename == path.string ()) {
+@@ -61,8 +85,12 @@ bool PackageFactory::handlesMountpoint (const std::filesystem::path& path) const
+ }
+ 
+ AdapterSharedPtr PackageFactory::create (const std::filesystem::path& path) const {
+-    const auto stream = std::make_shared<std::ifstream> (path, std::ios::binary);
++    const auto file = std::filesystem::canonical (path);
++    struct stat status {};
++    // zeroes when it fails, which match nothing: sounds are read into memory then
++    ::stat (file.c_str (), &status);
++    const auto stream = std::make_shared<std::ifstream> (file, std::ios::binary);
+     auto package = Data::Parsers::PackageParser::parse (stream);
+ 
+-    return std::make_unique<PackageAdapter> (std::move (package));
++    return std::make_unique<PackageAdapter> (std::move (package), file, status);
+ }
+diff --git a/src/WallpaperEngine/FileSystem/Adapters/Package.h b/src/WallpaperEngine/FileSystem/Adapters/Package.h
+index b92a85d2..f843cd1e 100644
+--- a/src/WallpaperEngine/FileSystem/Adapters/Package.h
++++ b/src/WallpaperEngine/FileSystem/Adapters/Package.h
+@@ -3,6 +3,8 @@
+ #include <filesystem>
+ #include <utility>
+ 
++#include <sys/stat.h>
++
+ #include "Types.h"
+ #include "WallpaperEngine/Data/Assets/Package.h"
+ #include "WallpaperEngine/Data/Assets/Types.h"
+@@ -18,12 +20,17 @@ struct PackageFactory final : Factory {
+ };
+ 
+ struct PackageAdapter final : Adapter {
+-    explicit PackageAdapter (PackageUniquePtr package) : package (std::move (package)) { };
++    PackageAdapter (PackageUniquePtr package, std::filesystem::path file, const struct stat& status) :
++	package (std::move (package)), file (std::move (file)), status (status) { };
+ 
+     [[nodiscard]] ReadStreamSharedPtr open (const std::filesystem::path& path) const override;
++    [[nodiscard]] ReadStreamSharedPtr stream (const std::filesystem::path& path) const override;
+     [[nodiscard]] bool exists (const std::filesystem::path& path) const override;
+     [[nodiscard]] std::filesystem::path physicalPath (const std::filesystem::path& path) const override;
+ 
+     PackageUniquePtr package;
++    /** Where the package is on the disk, and which file that was when its list of contents was read */
++    std::filesystem::path file;
++    struct stat status;
+ };
+ }
+\ No newline at end of file
+diff --git a/src/WallpaperEngine/FileSystem/Adapters/Types.h b/src/WallpaperEngine/FileSystem/Adapters/Types.h
+index e53893ea..95624d51 100644
+--- a/src/WallpaperEngine/FileSystem/Adapters/Types.h
++++ b/src/WallpaperEngine/FileSystem/Adapters/Types.h
+@@ -10,6 +10,13 @@ struct Adapter {
+     virtual ~Adapter () = default;
+ 
+     [[nodiscard]] virtual ReadStreamSharedPtr open (const std::filesystem::path& path) const = 0;
++    /**
++     * Like open (), but reads from the disk as it goes instead of keeping the whole file in memory. Every stream has
++     * its own file handle, so another thread may use it.
++     */
++    [[nodiscard]] virtual ReadStreamSharedPtr stream (const std::filesystem::path& path) const {
++	return this->open (path);
++    }
+     [[nodiscard]] virtual bool exists (const std::filesystem::path& path) const = 0;
+     [[nodiscard]] virtual std::filesystem::path physicalPath (const std::filesystem::path& path) const = 0;
+ };
+diff --git a/src/WallpaperEngine/FileSystem/Container.cpp b/src/WallpaperEngine/FileSystem/Container.cpp
+index 6e32acc0..0a7835f0 100644
+--- a/src/WallpaperEngine/FileSystem/Container.cpp
++++ b/src/WallpaperEngine/FileSystem/Container.cpp
+@@ -45,6 +45,18 @@ ReadStreamSharedPtr Container::read (const std::filesystem::path& path) const {
+     return result;
+ }
+ 
++ReadStreamSharedPtr Container::stream (const std::filesystem::path& path) const {
++    const auto normalized = normalize_path (path);
++
++    ReadStreamSharedPtr result = this->resolveAdapterForFile (path).stream (normalized);
++
++    if (result->fail ()) {
++	throw std::runtime_error ("Failed to open file: " + normalized.string ());
++    }
++
++    return result;
++}
++
+ std::string Container::readString (const std::filesystem::path& path) const {
+     const auto stream = this->read (path);
+     std::stringstream buffer;
+diff --git a/src/WallpaperEngine/FileSystem/Container.h b/src/WallpaperEngine/FileSystem/Container.h
+index 62e87b60..3ccf0969 100644
+--- a/src/WallpaperEngine/FileSystem/Container.h
++++ b/src/WallpaperEngine/FileSystem/Container.h
+@@ -23,6 +23,14 @@ public:
+      */
+     [[nodiscard]] ReadStreamSharedPtr read (const std::filesystem::path& path) const;
+ 
++    /**
++     * Opens the given file to be read bit by bit from the disk, by whichever thread, without keeping it in memory
++     *
++     * @param path The file to open
++     * @return The input stream to read file's data off of
++     */
++    [[nodiscard]] ReadStreamSharedPtr stream (const std::filesystem::path& path) const;
++
+     /**
+      * Opens the given file and reads it completely into memory
+      *
 diff --git a/src/WallpaperEngine/Input/Drivers/WaylandMouseInput.cpp b/src/WallpaperEngine/Input/Drivers/WaylandMouseInput.cpp
 index b27b7cf1..68333b4c 100644
 --- a/src/WallpaperEngine/Input/Drivers/WaylandMouseInput.cpp
@@ -1917,6 +2261,25 @@ index f3c61269..2c95188a 100644
      this->performUpdate ();
  }
  
+diff --git a/src/WallpaperEngine/Media/MediaSource.h b/src/WallpaperEngine/Media/MediaSource.h
+index 300a30ca..b7f6db44 100644
+--- a/src/WallpaperEngine/Media/MediaSource.h
++++ b/src/WallpaperEngine/Media/MediaSource.h
+@@ -59,4 +59,13 @@ protected:
+     std::chrono::milliseconds m_updateInterval;
+     std::chrono::time_point<std::chrono::steady_clock> m_nextUpdate;
+ };
++
++/** Knows of no player, for the browser's helper processes: see WallpaperApplication::initializeSubsystems () */
++class NoMediaSource final : public MediaSource {
++public:
++    NoMediaSource () : MediaSource (std::chrono::hours (1)) { }
++
++protected:
++    void performUpdate () override { }
++};
+ }
+\ No newline at end of file
 diff --git a/src/WallpaperEngine/Render/CFBO.cpp b/src/WallpaperEngine/Render/CFBO.cpp
 index d925d8f0..efadc2ae 100644
 --- a/src/WallpaperEngine/Render/CFBO.cpp
@@ -4111,7 +4474,7 @@ index f9c835c2..0304e6d6 100644
      std::shared_ptr<const TextureProvider> m_texture = nullptr;
      const Material& m_material;
 diff --git a/src/WallpaperEngine/Render/Objects/CSound.cpp b/src/WallpaperEngine/Render/Objects/CSound.cpp
-index 53dd352e..a85f5c7b 100644
+index 53dd352e..95b1176a 100644
 --- a/src/WallpaperEngine/Render/Objects/CSound.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CSound.cpp
 @@ -1,18 +1,35 @@
@@ -4151,7 +4514,7 @@ index 53dd352e..a85f5c7b 100644
      // free all the sound buffers and streams
      for (const auto& stream : this->m_audioStreams) {
  	this->getScene ().getAudioContext ().removeStream (stream.first);
-@@ -23,15 +40,152 @@ CSound::~CSound () {
+@@ -23,15 +40,153 @@ CSound::~CSound () {
  }
  
  void CSound::load () {
@@ -4165,7 +4528,8 @@ index 53dd352e..a85f5c7b 100644
 +
      for (const auto& cur : this->m_sound.sounds) {
  	auto stream
- 	    = new Audio::AudioStream (this->getScene ().getAudioContext (), this->getAssetLocator ().read (cur));
+-	    = new Audio::AudioStream (this->getScene ().getAudioContext (), this->getAssetLocator ().read (cur));
++	    = new Audio::AudioStream (this->getScene ().getAudioContext (), this->getAssetLocator ().stream (cur));
  
 -	stream->setRepeat (this->m_sound.playbackmode.has_value () && this->m_sound.playbackmode == "loop");
 +	stream->setRepeat (
@@ -4193,7 +4557,8 @@ index 53dd352e..a85f5c7b 100644
 +}
 +
 +void CSound::shuffleOrder () {
-+    const size_t last = this->m_order.empty () ? this->m_tracks.size () : this->m_order [this->m_orderPosition];
++    // called with the position already past the end: the track that just played is the last one
++    const size_t last = this->m_order.empty () ? this->m_tracks.size () : this->m_order.back ();
 +
 +    this->m_order.resize (this->m_tracks.size ());
 +    for (size_t i = 0; i < this->m_order.size (); i++) {
@@ -4871,7 +5236,7 @@ index 06c413f0..78e7fad9 100644
      void initScriptLayer ();
  
 diff --git a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
-index e93c2937..50b37b68 100644
+index e93c2937..97d514e5 100644
 --- a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
 +++ b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
 @@ -214,7 +214,9 @@ std::shared_ptr<const TextureProvider> CPass::resolveTexture0 () {
@@ -4897,7 +5262,17 @@ index e93c2937..50b37b68 100644
  
      for (const auto& frameCur : texture->getFrames ()) {
  	currentRenderTime -= frameCur->frametime;
-@@ -703,7 +704,7 @@ void CPass::setupTextureUniforms () {
+@@ -629,6 +630,9 @@ void CPass::setupShaders () {
+     const auto [vertex, fragment]
+ 	= Shaders::GLSLContext::get ().toGlsl (this->m_shader->vertex (), this->m_shader->fragment ());
+ 
++    // translated: nothing reads the text it came from again
++    this->m_shader->releaseSource ();
++
+     // compile the shaders
+     const GLuint vertexShaderID = compileShader (vertex.c_str (), GL_VERTEX_SHADER);
+     const GLuint fragmentShaderID = compileShader (fragment.c_str (), GL_FRAGMENT_SHADER);
+@@ -703,7 +707,7 @@ void CPass::setupTextureUniforms () {
  	try {
  	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
  		? this->resolveFBO (textureName)
@@ -4906,7 +5281,7 @@ index e93c2937..50b37b68 100644
  
  	    // create chain entry
  	    this->m_textures[index] = std::make_shared<TextureChainEntry> (TextureChainEntry {
-@@ -719,7 +720,7 @@ void CPass::setupTextureUniforms () {
+@@ -719,7 +723,7 @@ void CPass::setupTextureUniforms () {
  	try {
  	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
  		? this->resolveFBO (textureName)
@@ -4915,7 +5290,7 @@ index e93c2937..50b37b68 100644
  
  	    const auto it = this->m_textures.find (index);
  	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
-@@ -737,7 +738,7 @@ void CPass::setupTextureUniforms () {
+@@ -737,7 +741,7 @@ void CPass::setupTextureUniforms () {
  	try {
  	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
  		? this->resolveFBO (textureName)
@@ -4924,7 +5299,7 @@ index e93c2937..50b37b68 100644
  
  	    const auto it = this->m_textures.find (index);
  	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
-@@ -755,7 +756,7 @@ void CPass::setupTextureUniforms () {
+@@ -755,7 +759,7 @@ void CPass::setupTextureUniforms () {
  	try {
  	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
  		? this->resolveFBO (textureName)
@@ -4933,7 +5308,7 @@ index e93c2937..50b37b68 100644
  
  	    const auto it = this->m_textures.find (index);
  	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
-@@ -774,7 +775,7 @@ void CPass::setupTextureUniforms () {
+@@ -774,7 +778,7 @@ void CPass::setupTextureUniforms () {
  	try {
  	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
  		? this->resolveFBO (textureName)
@@ -4942,7 +5317,7 @@ index e93c2937..50b37b68 100644
  
  	    const auto it = this->m_textures.find (index);
  	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
-@@ -792,7 +793,7 @@ void CPass::setupTextureUniforms () {
+@@ -792,7 +796,7 @@ void CPass::setupTextureUniforms () {
  	try {
  	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
  		? this->resolveFBO (textureName)
@@ -4951,7 +5326,7 @@ index e93c2937..50b37b68 100644
  
  	    const auto it = this->m_textures.find (index);
  	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
-@@ -857,13 +858,15 @@ void CPass::setupUniforms () {
+@@ -857,13 +861,15 @@ void CPass::setupUniforms () {
      this->addUniform ("g_LightAmbientColor", sceneData.colors.ambient->value->getVec3 ());
      this->addUniform ("g_LightSkylightColor", sceneData.colors.skylight->value->getVec3 ());
      // register variables like brightness and alpha with some default value
@@ -4973,7 +5348,7 @@ index e93c2937..50b37b68 100644
      }
      // add some external variables
      this->addUniform ("g_Time", &g_Time);
-@@ -878,6 +881,7 @@ void CPass::setupUniforms () {
+@@ -878,6 +884,7 @@ void CPass::setupUniforms () {
      this->addUniform ("g_ViewProjectionMatrix", &this->m_viewProjectionMatrix);
      this->addUniform ("g_PointerPosition", scene.getMousePosition ());
      this->addUniform ("g_PointerPositionLast", scene.getMousePositionLast ());
@@ -6082,8 +6457,39 @@ index 2189fb36..b6dc2b0f 100644
  
      [[nodiscard]] static GLSLContext& get ();
  
+diff --git a/src/WallpaperEngine/Render/Shaders/Shader.cpp b/src/WallpaperEngine/Render/Shaders/Shader.cpp
+index 412f036f..cc1309eb 100644
+--- a/src/WallpaperEngine/Render/Shaders/Shader.cpp
++++ b/src/WallpaperEngine/Render/Shaders/Shader.cpp
+@@ -38,6 +38,11 @@ const std::string& Shader::vertex () { return this->m_vertex.compile (); }
+ 
+ const std::string& Shader::fragment () { return this->m_fragment.compile (); }
+ 
++void Shader::releaseSource () {
++    this->m_vertex.releaseSource ();
++    this->m_fragment.releaseSource ();
++}
++
+ const ShaderUnit& Shader::getVertex () const { return this->m_vertex; }
+ 
+ const ShaderUnit& Shader::getFragment () const { return this->m_fragment; }
+diff --git a/src/WallpaperEngine/Render/Shaders/Shader.h b/src/WallpaperEngine/Render/Shaders/Shader.h
+index 56e2a836..2dd506dc 100644
+--- a/src/WallpaperEngine/Render/Shaders/Shader.h
++++ b/src/WallpaperEngine/Render/Shaders/Shader.h
+@@ -51,6 +51,10 @@ public:
+      * @return The fragment's shader code for OpenGL to use
+      */
+     const std::string& fragment ();
++    /**
++     * Frees the source text of both units once the program is built; vertex () and fragment () are not usable after it
++     */
++    void releaseSource ();
+     /**
+      * @return The vertex shader unit
+      */
 diff --git a/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp b/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
-index fcc03fcd..4e56af8c 100644
+index fcc03fcd..2e0dbd28 100644
 --- a/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
 +++ b/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
 @@ -1,11 +1,15 @@
@@ -6472,7 +6878,7 @@ index fcc03fcd..4e56af8c 100644
  	sLog.out ("Applied fragment TexCoord vec2 compatibility in ", this->m_file);
      }
  
-@@ -714,8 +982,9 @@ const std::string& ShaderUnit::compile () {
+@@ -714,12 +982,21 @@ const std::string& ShaderUnit::compile () {
      }
  
      // this should be the rest of the shader
@@ -6484,6 +6890,35 @@ index fcc03fcd..4e56af8c 100644
  
      // the pass itself handles shader compilation, the unit doesn't have enough information for this step
      return this->m_final;
+ }
+ 
++void ShaderUnit::releaseSource () {
++    // clear () would keep the memory
++    std::string ().swap (this->m_content);
++    std::string ().swap (this->m_includes);
++    std::string ().swap (this->m_preprocessed);
++    std::string ().swap (this->m_final);
++}
++
+ const std::vector<Variables::ShaderVariable*>& ShaderUnit::getParameters () const { return this->m_parameters; }
+ const TextureMap& ShaderUnit::getTextures () const { return this->m_defaultTextures; }
+diff --git a/src/WallpaperEngine/Render/Shaders/ShaderUnit.h b/src/WallpaperEngine/Render/Shaders/ShaderUnit.h
+index 0a5d5d64..d70df117 100644
+--- a/src/WallpaperEngine/Render/Shaders/ShaderUnit.h
++++ b/src/WallpaperEngine/Render/Shaders/ShaderUnit.h
+@@ -45,6 +45,12 @@ public:
+      */
+     [[nodiscard]] const std::string& compile ();
+ 
++    /**
++     * Frees the source text in all its stages, a few hundred kB per unit. Only once both linked units are compiled:
++     * each reads the other's text. Parameters, textures and combos stay.
++     */
++    void releaseSource ();
++
+     /**
+      * @return The parameters the shader unit has as input
+      */
 diff --git a/src/WallpaperEngine/Render/TextureCache.cpp b/src/WallpaperEngine/Render/TextureCache.cpp
 index 862c5f08..87d0ee41 100644
 --- a/src/WallpaperEngine/Render/TextureCache.cpp

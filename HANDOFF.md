@@ -3,14 +3,31 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-27, round 27: layer buffers on first use, web wallpapers close cleanly, pkgrel 27)
+## START HERE (2026-12-27, round 28: shader text freed, sounds read from disk, web start crash fixed, pkgrel 28 BUILT, not installed)
+- Shader source text is freed once a pass is translated (Shader::releaseSource in CPass::setupShaders); parameters,
+  combos and default textures stay. Nothing read the text later.
+- Sounds in a package are read from the disk as they play: AssetLocator::stream -> PackageAdapter::stream ->
+  FileSectionStream (own file handle + pread per stream, so thread-safe). Falls back to memory when no handle is free
+  or the package on disk is not the one that was opened (Steam replaced it). One handle per sound: Persona 5 has 96 open.
+- Sound reader threads sleep 50 ms (250 ms while paused) instead of 10, and are woken by play/rearm/stop.
+- A playlist could repeat a track across a reshuffle: shuffleOrder read past the end of m_order. Fixed.
+- Web wallpapers dying at START: cause found and fixed. The browser helpers run our whole constructor before CEF;
+  DBusMediaSource there started its cover download thread when a player had an http cover not cached yet, and
+  Chromium's zygote must be single-threaded. Helpers (--type=...) now get NoMediaSource. With a fake player and a slow
+  cover: old 0 of 12 starts worked, new 12 of 12. Without a player both 24 of 24.
+- Persona 5 (old scene), RAM: sound on 987 -> 438 MB, silent 618 -> 390 MB; thread wakeups 7011 -> 1415/s.
+  Persona 3: 378 -> 266 MB, wakeups 3567 -> 445/s. VRAM unchanged. 13 library scenes: same error counts and pictures.
+- Testing off-screen works: kwin_wayland --virtual (output Virtual-0) in bwrap + dbus-run-session, sound to a file with
+  SDL_AUDIODRIVER=disk. Web wallpapers need --xwayland there. Scripts: tools/offscreen/.
+- Not tested: two screens in one process, the laptop, real speakers.
+
+## Previous START HERE (2026-12-27, round 27: layer buffers on first use, web wallpapers close cleanly, pkgrel 27)
 - CFBO makes its framebuffer + texture the first time it is drawn to or read (createStorage, restores GL state); the
   unnamed stand-in image is 1x1. Old Persona 5 scene 5109 -> 998 MB, 1095 MB peak over a whole sped-up day, 1310 MB
   night + rain; Black just Black 1435 -> 643. 24 scenes: same error counts, none uses more.
 - CWeb deleted the render handler CEF still held, and CEF shut down before the wallpaper: crash on every exit. Now
   detach, CloseBrowser, pump until OnBeforeClose (2 s at most), then CefShutdown (clearWallpapers).
-- Open: web wallpapers now and then die at START (zygote ImmediateCrash, then "unusable GPU process"), seen once with
-  the old and once with the new build in 14 starts. Cause unknown.
+- Web wallpapers now and then died at START (zygote ImmediateCrash, then "unusable GPU process"): see round 28.
 - Next, from ~/Ricelin/persona5-memory-review-2026-12-27.md: shader text (220 MB RAM), sounds on demand (325 MB RAM).
 
 ## Previous START HERE (2026-12-27, round 26: seven fixes from the review, pkgrel 26 INSTALLED)

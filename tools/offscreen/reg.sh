@@ -1,0 +1,3 @@
+W=$HOME/.local/share/Steam/steamapps/workshop/content/431960
+for id in 1540809373 1727146023 1816306201 2311315748 2449733098 2787970658 2890355714 2961962338 3043830096 3151551777 1968857845 2641932017 3495460322; do
+ for v in old new; do bash $S/run1.sh $v $W/$id r_${id}_$v sound 16; done; done
