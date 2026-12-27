@@ -3,7 +3,7 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-27, round 28: shader text freed, sounds read from disk, web start crash fixed, pkgrel 28 BUILT, not installed)
+## START HERE (2026-12-27, round 28: shader text freed, sounds read from disk, web start crash fixed, pkgrel 28 INSTALLED and user-confirmed)
 - Shader source text is freed once a pass is translated (Shader::releaseSource in CPass::setupShaders); parameters,
   combos and default textures stay. Nothing read the text later.
 - Sounds in a package are read from the disk as they play: AssetLocator::stream -> PackageAdapter::stream ->
