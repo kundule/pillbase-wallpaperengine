@@ -210,7 +210,7 @@ index 6a73fe92..620981fd 100644
              .take = false,
              .delay = 5,
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..ecb7fe59 100644
+index c9107afc..985e5999 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
 @@ -25,6 +25,10 @@
@@ -280,7 +280,7 @@ index c9107afc..ecb7fe59 100644
      }
  
      this->updatePlaylists ();
-@@ -958,6 +968,23 @@ void WallpaperApplication::cleanup () {
+@@ -958,6 +968,28 @@ void WallpaperApplication::cleanup () {
      close_encoder ();
  #endif /* DEMOMODE */
  
@@ -291,6 +291,11 @@ index c9107afc..ecb7fe59 100644
 +
 +WallpaperApplication::~WallpaperApplication () {
 +    // the same order the members would be destroyed in anyway (reverse declaration), but before SDL_Quit ()
++    // web wallpapers have to close their browser before CEF itself shuts down
++    if (this->m_browserContext && this->m_renderContext) {
++	this->m_renderContext->clearWallpapers ();
++    }
++
 +    this->m_mediaSource.reset ();
 +    this->m_browserContext.reset ();
 +    this->m_fullScreenDetector.reset ();
@@ -304,7 +309,7 @@ index c9107afc..ecb7fe59 100644
      SDL_Quit ();
  }
  
-@@ -969,6 +996,76 @@ void WallpaperApplication::show () {
+@@ -969,6 +1001,76 @@ void WallpaperApplication::show () {
      cleanup ();
  }
  
@@ -1912,6 +1917,176 @@ index f3c61269..2c95188a 100644
      this->performUpdate ();
  }
  
+diff --git a/src/WallpaperEngine/Render/CFBO.cpp b/src/WallpaperEngine/Render/CFBO.cpp
+index d925d8f0..efadc2ae 100644
+--- a/src/WallpaperEngine/Render/CFBO.cpp
++++ b/src/WallpaperEngine/Render/CFBO.cpp
+@@ -7,6 +7,49 @@ CFBO::CFBO (
+     std::string name, const TextureFormat format, const uint32_t flags, const float scale, uint32_t realWidth,
+     uint32_t realHeight, uint32_t textureWidth, uint32_t textureHeight
+ ) : m_scale (scale), m_name (std::move (name)), m_format (format), m_flags (flags) {
++    GLint maximumSize = 0;
++    glGetIntegerv (GL_MAX_TEXTURE_SIZE, &maximumSize);
++
++    // the storage comes later, but a size that can't work has to fail here, where the layer is still being built
++    if (textureWidth == 0 || textureHeight == 0 || textureWidth > static_cast<uint32_t> (maximumSize)
++	|| textureHeight > static_cast<uint32_t> (maximumSize)) {
++	sLog.exception ("Framebuffers are not properly set");
++    }
++
++    this->m_resolution = { textureWidth, textureHeight, realWidth, realHeight };
++
++    // create the textureframe entries
++    const auto frame = std::make_shared<Frame> ();
++
++    frame->frameNumber = 0;
++    frame->frametime = 0;
++    frame->height1 = textureHeight;
++    frame->height2 = realHeight;
++    frame->width1 = textureWidth;
++    frame->width2 = realWidth;
++    frame->x = 0;
++    frame->y = 0;
++
++    this->m_frames.push_back (frame);
++}
++
++void CFBO::createStorage () const {
++    // this can run in the middle of a draw call's setup, so everything touched is put back at the end
++    GLint previousDraw = 0, previousRead = 0, previousTexture = 0;
++    GLboolean previousMask[4] = {};
++    const GLboolean previousScissor = glIsEnabled (GL_SCISSOR_TEST);
++    glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &previousDraw);
++    glGetIntegerv (GL_READ_FRAMEBUFFER_BINDING, &previousRead);
++    glGetIntegerv (GL_TEXTURE_BINDING_2D, &previousTexture);
++    glGetBooleanv (GL_COLOR_WRITEMASK, previousMask);
++    glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glDisable (GL_SCISSOR_TEST);
++
++    // the unnamed one stands in for the image of a layer without a texture. Nothing draws to it, so a single
++    // transparent pixel reads the same (shaders get the layer's size from getResolution)
++    const auto width = this->m_name.empty () ? 1 : static_cast<GLsizei> (this->m_resolution.x);
++    const auto height = this->m_name.empty () ? 1 : static_cast<GLsizei> (this->m_resolution.y);
++
+     // create an empty texture that'll be free'd so the FBO is transparent
+     constexpr GLenum drawBuffers[1] = { GL_COLOR_ATTACHMENT0 };
+     // create the main framebuffer
+@@ -17,16 +60,16 @@ CFBO::CFBO (
+     // bind the new texture to set settings on it
+     glBindTexture (GL_TEXTURE_2D, this->m_texture);
+     // give OpenGL an empty image
+-    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, textureWidth, textureHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+     // label stuff for debugging
+ #if !NDEBUG
+     glObjectLabel (GL_TEXTURE, this->m_texture, -1, this->m_name.c_str ());
+ #endif /* DEBUG */
+     // set filtering parameters, otherwise the texture is not rendered
+-    if (flags & TextureFlags_ClampUVs) {
++    if (this->m_flags & TextureFlags_ClampUVs) {
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-    } else if (flags & TextureFlags_ClampUVsBorder) {
++    } else if (this->m_flags & TextureFlags_ClampUVsBorder) {
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+     } else {
+@@ -34,7 +77,7 @@ CFBO::CFBO (
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+     }
+ 
+-    if (flags & TextureFlags_NoInterpolation) {
++    if (this->m_flags & TextureFlags_NoInterpolation) {
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+     } else {
+@@ -51,7 +94,7 @@ CFBO::CFBO (
+ 
+     // ensure first framebuffer is okay
+     if (glCheckFramebufferStatus (GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+-	sLog.exception ("Framebuffers are not properly set");
++	sLog.error ("Framebuffer is not properly set: ", this->m_name);
+     }
+ 
+     // Layer framebuffers must start transparent. The scene clear color is often opaque,
+@@ -62,21 +105,13 @@ CFBO::CFBO (
+     glClear (GL_COLOR_BUFFER_BIT);
+     glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
+ 
+-    this->m_resolution = { textureWidth, textureHeight, realWidth, realHeight };
+-
+-    // create the textureframe entries
+-    const auto frame = std::make_shared<Frame> ();
+-
+-    frame->frameNumber = 0;
+-    frame->frametime = 0;
+-    frame->height1 = textureHeight;
+-    frame->height2 = realHeight;
+-    frame->width1 = textureWidth;
+-    frame->width2 = realWidth;
+-    frame->x = 0;
+-    frame->y = 0;
+-
+-    this->m_frames.push_back (frame);
++    glColorMask (previousMask[0], previousMask[1], previousMask[2], previousMask[3]);
++    if (previousScissor) {
++	glEnable (GL_SCISSOR_TEST);
++    }
++    glBindTexture (GL_TEXTURE_2D, previousTexture);
++    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, previousDraw);
++    glBindFramebuffer (GL_READ_FRAMEBUFFER, previousRead);
+ }
+ 
+ CFBO::~CFBO () {
+@@ -93,11 +128,23 @@ TextureFormat CFBO::getFormat () const { return this->m_format; }
+ 
+ uint32_t CFBO::getFlags () const { return this->m_flags; }
+ 
+-GLuint CFBO::getFramebuffer () const { return this->m_framebuffer; }
++GLuint CFBO::getFramebuffer () const {
++    if (this->m_framebuffer == GL_NONE) {
++	this->createStorage ();
++    }
++
++    return this->m_framebuffer;
++}
+ 
+ GLuint CFBO::getDepthbuffer () const { return this->m_depthbuffer; }
+ 
+-GLuint CFBO::getTextureID (uint32_t imageIndex) const { return this->m_texture; }
++GLuint CFBO::getTextureID (uint32_t imageIndex) const {
++    if (this->m_texture == GL_NONE) {
++	this->createStorage ();
++    }
++
++    return this->m_texture;
++}
+ 
+ uint32_t CFBO::getTextureWidth (uint32_t imageIndex) const { return this->m_resolution.x; }
+ 
+diff --git a/src/WallpaperEngine/Render/CFBO.h b/src/WallpaperEngine/Render/CFBO.h
+index 88058046..4654adaa 100644
+--- a/src/WallpaperEngine/Render/CFBO.h
++++ b/src/WallpaperEngine/Render/CFBO.h
+@@ -40,9 +40,16 @@ public:
+     bool isReady () const override;
+ 
+ private:
+-    GLuint m_framebuffer = GL_NONE;
++    /**
++     * Creates the framebuffer and its texture the first time something draws to it or reads it. Every image layer
++     * has two layer-sized ones, and most layers of a big scene are hidden variants that never do either: Persona 5
++     * held 4 GB of video memory in them. OpenGL's bindings are left as they were, since this happens mid-draw.
++     */
++    void createStorage () const;
++
++    mutable GLuint m_framebuffer = GL_NONE;
+     GLuint m_depthbuffer = GL_NONE;
+-    GLuint m_texture = GL_NONE;
++    mutable GLuint m_texture = GL_NONE;
+     glm::vec4 m_resolution = {};
+     float m_scale = 0;
+     std::string m_name = "";
 diff --git a/src/WallpaperEngine/Render/CTexture.cpp b/src/WallpaperEngine/Render/CTexture.cpp
 index 475c4822..167997a7 100644
 --- a/src/WallpaperEngine/Render/CTexture.cpp
@@ -5413,7 +5588,7 @@ index 00000000..87b80956
 +};
 +} // namespace WallpaperEngine::Render::Objects
 diff --git a/src/WallpaperEngine/Render/RenderContext.cpp b/src/WallpaperEngine/Render/RenderContext.cpp
-index af0112ea..d40bfdc3 100644
+index af0112ea..a7a6d86b 100644
 --- a/src/WallpaperEngine/Render/RenderContext.cpp
 +++ b/src/WallpaperEngine/Render/RenderContext.cpp
 @@ -37,6 +37,7 @@ void RenderContext::render (Drivers::Output::OutputViewport* viewport) {
@@ -5424,7 +5599,7 @@ index af0112ea..d40bfdc3 100644
  }
  
  void RenderContext::setWallpaper (const std::string& display, std::shared_ptr<CWallpaper> wallpaper) {
-@@ -50,6 +51,24 @@ void RenderContext::setPause (const bool newState) const {
+@@ -50,6 +51,26 @@ void RenderContext::setPause (const bool newState) const {
      }
  }
  
@@ -5433,6 +5608,8 @@ index af0112ea..d40bfdc3 100644
 +	ref->second->setPause (newState);
 +    }
 +}
++
++void RenderContext::clearWallpapers () { this->m_wallpapers.clear (); }
 +
 +void RenderContext::tickPaused () const {
 +    for (const auto& [name, viewport] : this->getOutput ().getViewports ()) {
@@ -5449,7 +5626,7 @@ index af0112ea..d40bfdc3 100644
  Input::InputContext& RenderContext::getInputContext () const { return this->m_driver.getInputContext (); }
  
  const WallpaperApplication& RenderContext::getApp () const { return this->m_app; }
-@@ -58,8 +77,10 @@ const Drivers::VideoDriver& RenderContext::getDriver () const { return this->m_d
+@@ -58,8 +79,10 @@ const Drivers::VideoDriver& RenderContext::getDriver () const { return this->m_d
  
  const Drivers::Output::Output& RenderContext::getOutput () const { return this->m_driver.getOutput (); }
  
@@ -5463,7 +5640,7 @@ index af0112ea..d40bfdc3 100644
  
  const std::map<std::string, std::shared_ptr<CWallpaper>>& RenderContext::getWallpapers () const {
 diff --git a/src/WallpaperEngine/Render/RenderContext.h b/src/WallpaperEngine/Render/RenderContext.h
-index 798e924b..e31817db 100644
+index 798e924b..242d8200 100644
 --- a/src/WallpaperEngine/Render/RenderContext.h
 +++ b/src/WallpaperEngine/Render/RenderContext.h
 @@ -12,6 +12,10 @@
@@ -5477,7 +5654,7 @@ index 798e924b..e31817db 100644
  namespace WallpaperEngine {
  namespace Application {
      class WallpaperApplication;
-@@ -40,11 +44,17 @@ namespace Render {
+@@ -40,11 +44,19 @@ namespace Render {
  	void render (Drivers::Output::OutputViewport* viewport);
  	void setWallpaper (const std::string& display, std::shared_ptr<CWallpaper> wallpaper);
  	void setPause (bool newState) const;
@@ -5485,6 +5662,8 @@ index 798e924b..e31817db 100644
 +	void setPause (const std::string& display, bool newState) const;
 +	/** Lets the wallpapers of paused outputs do what must go on without drawing */
 +	void tickPaused () const;
++	/** Destroys every wallpaper, for a shutdown that has to happen in order */
++	void clearWallpapers ();
  	[[nodiscard]] Input::InputContext& getInputContext () const;
  	[[nodiscard]] const WallpaperApplication& getApp () const;
  	[[nodiscard]] const Drivers::VideoDriver& getDriver () const;
@@ -6836,6 +7015,58 @@ index 9e12f3f2..7ba727c6 100644
      std::shared_ptr<const CFBO> _rt_4FrameBuffer = nullptr;
      std::shared_ptr<const CFBO> _rt_8FrameBuffer = nullptr;
      std::shared_ptr<const CFBO> _rt_Bloom = nullptr;
+diff --git a/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp b/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
+index d1749535..7ef8e664 100644
+--- a/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
++++ b/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
+@@ -2,6 +2,10 @@
+ // https://github.com/if1live/cef-gl-example
+ // https://github.com/andmcgregor/cefgui
+ #include "CWeb.h"
++
++#include <chrono>
++#include <thread>
++
+ #include "WallpaperEngine/WebBrowser/CEF/WPSchemeHandlerFactory.h"
+ 
+ #include "WallpaperEngine/Data/Model/Project.h"
+@@ -116,8 +120,21 @@ void CWeb::updateMouse (const glm::ivec4& viewport) {
+ }
+ 
+ CWeb::~CWeb () {
+-    CefDoMessageLoopWork ();
++    // the browser holds references to both handlers and calls them until it has closed, which takes a few rounds of
++    // the message loop: deleting the render handler here crashed every web wallpaper on exit
++    this->m_renderHandler->detach ();
++
++    if (this->m_browser == nullptr) {
++	return;
++    }
++
+     this->m_browser->GetHost ()->CloseBrowser (true);
++    this->m_browser = nullptr;
+ 
+-    delete this->m_renderHandler;
++    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
++
++    while (!this->m_client->isClosed () && std::chrono::steady_clock::now () < deadline) {
++	CefDoMessageLoopWork ();
++	std::this_thread::sleep_for (std::chrono::milliseconds (5));
++    }
+ }
+diff --git a/src/WallpaperEngine/Render/Wallpapers/CWeb.h b/src/WallpaperEngine/Render/Wallpapers/CWeb.h
+index f27fd506..13e32433 100644
+--- a/src/WallpaperEngine/Render/Wallpapers/CWeb.h
++++ b/src/WallpaperEngine/Render/Wallpapers/CWeb.h
+@@ -47,7 +47,7 @@ private:
+     WallpaperEngine::WebBrowser::WebBrowserContext& m_browserContext;
+     CefRefPtr<CefBrowser> m_browser = nullptr;
+     CefRefPtr<WallpaperEngine::WebBrowser::CEF::BrowserClient> m_client = nullptr;
+-    WallpaperEngine::WebBrowser::CEF::RenderHandler* m_renderHandler = nullptr;
++    CefRefPtr<WallpaperEngine::WebBrowser::CEF::RenderHandler> m_renderHandler = nullptr;
+ 
+     int m_width = 16;
+     int m_height = 17;
 diff --git a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
 index ced542bd..ce24af0c 100644
 --- a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
@@ -9840,3 +10071,81 @@ index 3d651665..1f9bbaf6 100644
      mpv_set_option_string (this->m_handle, "fbo-format", "rgba8");
      mpv_set_option_string (this->m_handle, "vo", "libmpv");
      mpv_set_option_string (this->m_handle, "profile", "fast");
+diff --git a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
+index 499bb738..824e6e36 100644
+--- a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
++++ b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
+@@ -1,20 +1,30 @@
+ #pragma once
+ 
+ #include "include/cef_client.h"
++#include "include/cef_life_span_handler.h"
+ 
+ namespace WallpaperEngine::WebBrowser::CEF {
+ // *************************************************************************
+ //! \brief Provide access to browser-instance-specific callbacks. A single
+ //! CefClient instance can be shared among any number of browsers.
+ // *************************************************************************
+-class BrowserClient : public CefClient {
++class BrowserClient : public CefClient, public CefLifeSpanHandler {
+ public:
+     explicit BrowserClient (CefRefPtr<CefRenderHandler> ptr);
+ 
+     [[nodiscard]] CefRefPtr<CefRenderHandler> GetRenderHandler () override;
+ 
++    [[nodiscard]] CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler () override { return this; }
++
++    //! \brief CefLifeSpanHandler interface, the browser's last call
++    void OnBeforeClose (CefRefPtr<CefBrowser> browser) override { this->m_closed = true; }
++    [[nodiscard]] bool isClosed () const { return this->m_closed; }
++
+     CefRefPtr<CefRenderHandler> m_renderHandler = nullptr;
+ 
+     IMPLEMENT_REFCOUNTING (BrowserClient);
++
++private:
++    bool m_closed = false;
+ };
+ } // namespace WallpaperEngine::WebBrowser::CEF
+\ No newline at end of file
+diff --git a/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.cpp b/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.cpp
+index 7cfc1ce3..4917e0ca 100644
+--- a/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.cpp
++++ b/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.cpp
+@@ -6,6 +6,11 @@ RenderHandler::RenderHandler (WallpaperEngine::Render::Wallpapers::CWeb* webdata
+ 
+ // Required by CEF
+ void RenderHandler::GetViewRect (CefRefPtr<CefBrowser> browser, CefRect& rect) {
++    if (this->m_webdata == nullptr) {
++	rect = CefRect (0, 0, 1, 1);
++	return;
++    }
++
+     rect = CefRect (0, 0, this->m_webdata->getWidth (), this->m_webdata->getHeight ());
+ }
+ 
+@@ -14,6 +19,10 @@ void RenderHandler::OnPaint (
+     CefRefPtr<CefBrowser> browser, PaintElementType type, const RectList& dirtyRects, const void* buffer,
+     const int width, const int height
+ ) {
++    if (this->m_webdata == nullptr) {
++	return;
++    }
++
+     glActiveTexture (GL_TEXTURE0);
+     glBindTexture (GL_TEXTURE_2D, this->texture ());
+     glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, buffer);
+diff --git a/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.h b/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.h
+index a9315bae..6dcf0037 100644
+--- a/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.h
++++ b/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.h
+@@ -28,6 +28,9 @@ public:
+ 	int height
+     ) override;
+ 
++    //! \brief The wallpaper is going away; the browser keeps this handler until it has closed
++    void detach () { this->m_webdata = nullptr; }
++
+     //! \brief CefBase interface
+     IMPLEMENT_REFCOUNTING (RenderHandler);
+ 

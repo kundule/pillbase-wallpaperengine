@@ -3,7 +3,17 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-27, round 26: seven fixes from the review, pkgrel 26 INSTALLED)
+## START HERE (2026-12-27, round 27: layer buffers on first use, web wallpapers close cleanly, pkgrel 27)
+- CFBO makes its framebuffer + texture the first time it is drawn to or read (createStorage, restores GL state); the
+  unnamed stand-in image is 1x1. Old Persona 5 scene 5109 -> 998 MB, 1095 MB peak over a whole sped-up day, 1310 MB
+  night + rain; Black just Black 1435 -> 643. 24 scenes: same error counts, none uses more.
+- CWeb deleted the render handler CEF still held, and CEF shut down before the wallpaper: crash on every exit. Now
+  detach, CloseBrowser, pump until OnBeforeClose (2 s at most), then CefShutdown (clearWallpapers).
+- Open: web wallpapers now and then die at START (zygote ImmediateCrash, then "unusable GPU process"), seen once with
+  the old and once with the new build in 14 starts. Cause unknown.
+- Next, from ~/Ricelin/persona5-memory-review-2026-12-27.md: shader text (220 MB RAM), sounds on demand (325 MB RAM).
+
+## Previous START HERE (2026-12-27, round 26: seven fixes from the review, pkgrel 26 INSTALLED)
 Source: ~/Ricelin/wallpaperengine-review-2026-12-27.md findings 1, 2, 3, 4, 5, 8, 9.
 - Sound playlists go on while an output is paused (CWallpaper::tickPaused, CScene::tickSounds).
 - Media player: asked every 2 s instead of every frame; in between the position runs on from the clock at 4 Hz
