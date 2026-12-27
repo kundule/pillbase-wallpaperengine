@@ -210,7 +210,7 @@ index 6a73fe92..620981fd 100644
              .take = false,
              .delay = 5,
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..62a88b7f 100644
+index c9107afc..ecb7fe59 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
 @@ -25,6 +25,10 @@
@@ -224,7 +224,15 @@ index c9107afc..62a88b7f 100644
  #include <unistd.h>
  #define STB_IMAGE_WRITE_IMPLEMENTATION
  #include <stb_image_write.h>
-@@ -575,7 +579,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
+@@ -225,6 +229,7 @@ void WallpaperApplication::loadBackgrounds () {
+ 
+ ProjectUniquePtr WallpaperApplication::loadBackground (const std::string& bg) {
+     auto container = this->setupAssetLocator (bg);
++    container->setSource (bg);
+     auto json = WallpaperEngine::Data::JSON::JSON::parse (container->readString ("project.json"));
+ 
+     // when a background is loaded, reset the screenshot variables
+@@ -575,7 +580,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
  
  	// bind the wallpaper's FBO to read from it directly
  	// this is more reliable than the default framebuffer on some drivers (NVIDIA/Wayland)
@@ -233,7 +241,7 @@ index c9107afc..62a88b7f 100644
  
  	// ensure rendering is complete before reading
  	glFinish ();
-@@ -857,11 +861,15 @@ void WallpaperApplication::render () {
+@@ -857,11 +862,16 @@ void WallpaperApplication::render () {
      static struct tm* timeinfo;
  
      if (this->m_isPaused) {
@@ -246,13 +254,14 @@ index c9107afc..62a88b7f 100644
 +	    this->m_context.state.general.keepRunning = false;
 +	}
 +	if (this->updatePausedOutputs () && this->m_context.state.general.keepRunning) {
++	    this->m_renderContext->tickPaused ();
  	    return;
  	}
 -	m_renderContext->setPause (false);
  
  	// account for paused duration in playlist timers
  	const auto pausedNow = std::chrono::steady_clock::now ();
-@@ -927,12 +935,10 @@ void WallpaperApplication::render () {
+@@ -927,14 +937,14 @@ void WallpaperApplication::render () {
  	    }
  	}
  #endif /* DEMOMODE */
@@ -266,8 +275,12 @@ index c9107afc..62a88b7f 100644
 -	    m_renderContext->setPause (true);
  	    return;
  	}
++
++	this->m_renderContext->tickPaused ();
      }
-@@ -958,6 +964,23 @@ void WallpaperApplication::cleanup () {
+ 
+     this->updatePlaylists ();
+@@ -958,6 +968,23 @@ void WallpaperApplication::cleanup () {
      close_encoder ();
  #endif /* DEMOMODE */
  
@@ -291,7 +304,7 @@ index c9107afc..62a88b7f 100644
      SDL_Quit ();
  }
  
-@@ -969,6 +992,76 @@ void WallpaperApplication::show () {
+@@ -969,6 +996,76 @@ void WallpaperApplication::show () {
      cleanup ();
  }
  
@@ -415,6 +428,26 @@ index 1d1302a9..5e08a5c1 100644
      GLuint m_destinationFramebuffer = 0;
  };
  } // namespace WallpaperEngine::Application
+diff --git a/src/WallpaperEngine/Assets/AssetLocator.h b/src/WallpaperEngine/Assets/AssetLocator.h
+index 3583b79e..4091cff1 100644
+--- a/src/WallpaperEngine/Assets/AssetLocator.h
++++ b/src/WallpaperEngine/Assets/AssetLocator.h
+@@ -17,10 +17,15 @@ public:
+     ReadStreamSharedPtr read (const std::filesystem::path& path) const;
+     std::filesystem::path physicalPath (const std::filesystem::path& path) const;
+ 
++    /** Path of the wallpaper this reads from: tells apart files of the same name in different wallpapers */
++    void setSource (std::string source) { this->m_source = std::move (source); }
++    [[nodiscard]] const std::string& getSource () const { return this->m_source; }
++
+ private:
+     std::string shader (const std::filesystem::path& filename) const;
+ 
+     ContainerUniquePtr m_filesystem;
++    std::string m_source;
+ };
+ 
+ using AssetLocatorUniquePtr = std::unique_ptr<AssetLocator>;
 diff --git a/src/WallpaperEngine/Audio/AudioStream.cpp b/src/WallpaperEngine/Audio/AudioStream.cpp
 index 2df7b591..c5545c58 100644
 --- a/src/WallpaperEngine/Audio/AudioStream.cpp
@@ -1422,10 +1455,10 @@ index 7839ce56..78d9eeee 100644
  };
  } // namespace WallpaperEngine::Input
 diff --git a/src/WallpaperEngine/Media/DBusMediaSource.cpp b/src/WallpaperEngine/Media/DBusMediaSource.cpp
-index 83a50f34..76c24f7b 100644
+index 83a50f34..edaf23a9 100644
 --- a/src/WallpaperEngine/Media/DBusMediaSource.cpp
 +++ b/src/WallpaperEngine/Media/DBusMediaSource.cpp
-@@ -1,5 +1,15 @@
+@@ -1,5 +1,20 @@
  #include "DBusMediaSource.h"
  
 +#include <algorithm>
@@ -1438,10 +1471,34 @@ index 83a50f34..76c24f7b 100644
 +
 +extern char** environ;
 +
++namespace {
++/** Calls to players block the wallpaper, and libdbus would wait about 25 s for one that hangs */
++constexpr int REPLY_TIMEOUT_MS = 250;
++} // namespace
++
  #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
  #include "WallpaperEngine/Logging/Log.h"
  
-@@ -146,15 +156,15 @@ void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
+@@ -51,6 +66,8 @@ DBusHandlerResult dbus_message_filter (DBusConnection* connection, DBusMessage*
+ 	dbus_message_iter_next (&changed);
+     }
+ 
++    mediaSource->refreshSoon ();
++
+     return DBUS_HANDLER_RESULT_HANDLED;
+ }
+ 
+@@ -65,6 +82,9 @@ DBusMediaSource::DBusMediaSource (std::chrono::milliseconds updateInterval) : Me
+ 	sLog.exception ("Could not connect to DBus: ", err.message);
+     }
+ 
++    // libdbus ends the whole program by default when the bus drops the connection
++    dbus_connection_set_exit_on_disconnect (this->m_connection, FALSE);
++
+     dbus_connection_add_filter (this->m_connection, dbus_message_filter, this, nullptr);
+ 
+     dbus_bus_add_match (
+@@ -146,15 +166,15 @@ void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
  
  	    std::string artUrlStr = artUrl ?: "";
  
@@ -1466,7 +1523,7 @@ index 83a50f34..76c24f7b 100644
  	    }
  	} else if (keyStr == "mpris:length") {
  	    int64_t length = 0;
-@@ -217,8 +227,155 @@ void DBusMediaSource::parsePosition (DBusMessageIter& variant) {
+@@ -217,8 +237,156 @@ void DBusMediaSource::parsePosition (DBusMessageIter& variant) {
      }
  }
  
@@ -1618,11 +1675,63 @@ index 83a50f34..76c24f7b 100644
 +
  void DBusMediaSource::update () {
      this->MediaSource::update ();
++    this->advancePosition ();
 +    this->pollCoverFetch ();
  
      // drain any dbus events
      dbus_connection_read_write (this->m_connection, 0);
-@@ -288,6 +445,9 @@ void DBusMediaSource::detectPlayer () {
+@@ -227,6 +395,37 @@ void DBusMediaSource::update () {
+ 	;
+ }
+ 
++void DBusMediaSource::refreshSoon () {
++    this->m_nextUpdate = {};
++    this->m_positionAt.reset ();
++}
++
++void DBusMediaSource::advancePosition () {
++    const auto now = std::chrono::steady_clock::now ();
++
++    if (!this->m_positionAt.has_value () || this->m_mediaInfo.playbackState != PlaybackState::Playing
++	|| now < this->m_nextAdvance) {
++	return;
++    }
++
++    this->m_nextAdvance = now + std::chrono::milliseconds (250);
++
++    // MPRIS positions are microseconds
++    double position = this->m_positionBase
++	+ static_cast<double> (
++			  std::chrono::duration_cast<std::chrono::microseconds> (now - *this->m_positionAt).count ()
++	);
++
++    if (this->m_mediaInfo.duration > 0.0) {
++	position = std::min (position, this->m_mediaInfo.duration);
++    }
++
++    if (this->m_mediaInfo.position != position) {
++	this->m_mediaInfo.position = position;
++	this->fireMetadataListeners ();
++    }
++}
++
+ DBusMessage* DBusMediaSource::dbusMessage (
+     const char* bus_name, const char* path, const char* interface, const char* method, const char* iface,
+     const char* prop
+@@ -241,10 +440,11 @@ DBusMessage* DBusMediaSource::dbusMessage (
+ 	dbus_message_append_args (msg, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
+     }
+ 
+-    DBusMessage* reply = dbus_connection_send_with_reply_and_block (m_connection, msg, -1, &err);
++    DBusMessage* reply = dbus_connection_send_with_reply_and_block (m_connection, msg, REPLY_TIMEOUT_MS, &err);
+ 
+     if (reply == nullptr) {
+ 	sLog.error ("DBus error: ", err.message, " (", err.name, ")");
++	dbus_error_free (&err);
+ 	return nullptr;
+     }
+ 
+@@ -288,6 +488,9 @@ void DBusMediaSource::detectPlayer () {
  	return;
      }
  
@@ -1632,7 +1741,16 @@ index 83a50f34..76c24f7b 100644
      for (const auto& player : players) {
  	// also get playback status
  	reply = this->dbusMessage (
-@@ -311,6 +471,15 @@ void DBusMediaSource::detectPlayer () {
+@@ -296,7 +499,7 @@ void DBusMediaSource::detectPlayer () {
+ 	);
+ 
+ 	if (reply == nullptr) {
+-	    return;
++	    continue;
+ 	}
+ 
+ 	Data::Utils::ScopeGuard guard2 ([reply] { dbus_message_unref (reply); });
+@@ -311,6 +514,15 @@ void DBusMediaSource::detectPlayer () {
  	if (this->m_currentPlayer.has_value ()) {
  	    break;
  	}
@@ -1648,7 +1766,16 @@ index 83a50f34..76c24f7b 100644
      }
  }
  
-@@ -339,9 +508,22 @@ void DBusMediaSource::initialStatusFetch () {
+@@ -324,6 +536,8 @@ void DBusMediaSource::initialStatusFetch () {
+ 	"org.mpris.MediaPlayer2.Player", "Metadata"
+     );
+ 
++    this->m_metadataMissing = reply == nullptr;
++
+     if (reply == nullptr) {
+ 	return;
+     }
+@@ -339,9 +553,24 @@ void DBusMediaSource::initialStatusFetch () {
  }
  
  void DBusMediaSource::performUpdate () {
@@ -1670,21 +1797,35 @@ index 83a50f34..76c24f7b 100644
 +	}
 +
 +	this->initialStatusFetch ();
++    } else if (this->m_metadataMissing) {
++	this->initialStatusFetch ();
      }
  
      DBusMessage* reply = this->dbusMessage (
-@@ -350,6 +532,9 @@ void DBusMediaSource::performUpdate () {
+@@ -350,6 +579,11 @@ void DBusMediaSource::performUpdate () {
      );
  
      if (reply == nullptr) {
 +	// the player quit (or never answers): forget it instead of asking it again every frame
 +	this->m_currentPlayer.reset ();
++	this->m_metadataMissing = false;
++	this->m_positionAt.reset ();
 +	this->m_nextDetect = std::chrono::steady_clock::now () + std::chrono::seconds (5);
  	return;
      }
  
+@@ -363,6 +597,9 @@ void DBusMediaSource::performUpdate () {
+     dbus_int64_t position = 0;
+     dbus_message_iter_get_basic (&variant, &position);
+ 
++    this->m_positionBase = static_cast<double> (position);
++    this->m_positionAt = std::chrono::steady_clock::now ();
++
+     if (this->m_mediaInfo.position != position) {
+ 	this->m_mediaInfo.position = position;
+ 	this->fireMetadataListeners ();
 diff --git a/src/WallpaperEngine/Media/DBusMediaSource.h b/src/WallpaperEngine/Media/DBusMediaSource.h
-index 8bc6a180..2b1a208c 100644
+index 8bc6a180..c07a1fc9 100644
 --- a/src/WallpaperEngine/Media/DBusMediaSource.h
 +++ b/src/WallpaperEngine/Media/DBusMediaSource.h
 @@ -3,6 +3,12 @@
@@ -1700,10 +1841,30 @@ index 8bc6a180..2b1a208c 100644
  namespace WallpaperEngine::Media {
  class DBusMediaSource : public MediaSource {
  public:
-@@ -26,6 +32,31 @@ protected:
+@@ -14,9 +20,13 @@ public:
+     void parsePosition (DBusMessageIter& variant);
+ 
+     void update () override;
++    /** Asks the player again right away: it said something changed */
++    void refreshSoon ();
+ 
+ protected:
+     void performUpdate () override;
++    /** Between two answers of a playing player its position is worked out from the clock, a few times a second */
++    void advancePosition ();
+     void initialStatusFetch ();
+     void detectPlayer ();
+ 
+@@ -26,6 +36,37 @@ protected:
      );
  
      std::optional<std::string> m_currentPlayer = std::nullopt;
++    /** the player did not answer when asked for its track: ask again with the next update */
++    bool m_metadataMissing = false;
++    /** the player's last answer and when it came; nullopt while there is none to count from */
++    std::optional<std::chrono::steady_clock::time_point> m_positionAt = std::nullopt;
++    double m_positionBase = 0.0;
++    std::chrono::steady_clock::time_point m_nextAdvance {};
 +    /** when no player is known, the bus is searched again at most this often (players start and quit) */
 +    std::chrono::steady_clock::time_point m_nextDetect {};
 +
@@ -1732,6 +1893,25 @@ index 8bc6a180..2b1a208c 100644
  
      DBusConnection* m_connection;
  };
+diff --git a/src/WallpaperEngine/Media/MediaSource.cpp b/src/WallpaperEngine/Media/MediaSource.cpp
+index f3c61269..2c95188a 100644
+--- a/src/WallpaperEngine/Media/MediaSource.cpp
++++ b/src/WallpaperEngine/Media/MediaSource.cpp
+@@ -28,10 +28,13 @@ MediaSource::~MediaSource () {
+ }
+ 
+ void MediaSource::update () {
+-    if (std::chrono::steady_clock::now () <= m_nextUpdate) {
++    const auto now = std::chrono::steady_clock::now ();
++
++    if (now < m_nextUpdate) {
+ 	return;
+     }
+ 
++    m_nextUpdate = now + m_updateInterval;
+     this->performUpdate ();
+ }
+ 
 diff --git a/src/WallpaperEngine/Render/CTexture.cpp b/src/WallpaperEngine/Render/CTexture.cpp
 index 475c4822..167997a7 100644
 --- a/src/WallpaperEngine/Render/CTexture.cpp
@@ -2034,10 +2214,22 @@ index d0f7eabb..b12fb422 100644
      glBindBuffer (GL_ARRAY_BUFFER, this->m_texCoordBuffer);
      glDrawArrays (GL_TRIANGLES, 0, 6);
 diff --git a/src/WallpaperEngine/Render/CWallpaper.h b/src/WallpaperEngine/Render/CWallpaper.h
-index 87b2b07e..4e052d54 100644
+index 87b2b07e..d18f77a8 100644
 --- a/src/WallpaperEngine/Render/CWallpaper.h
 +++ b/src/WallpaperEngine/Render/CWallpaper.h
-@@ -78,6 +78,9 @@ public:
+@@ -59,6 +59,11 @@ public:
+      */
+     virtual void setPause (bool newState);
+ 
++    /**
++     * Called instead of render () while the output is paused: what must go on without drawing (sound playlists)
++     */
++    virtual void tickPaused () { }
++
+     /**
+      * @return The container to resolve files for this wallpaper
+      */
+@@ -78,6 +83,9 @@ public:
       * @return The scene's framebuffer
       */
      [[nodiscard]] virtual GLuint getWallpaperFramebuffer () const;
@@ -2047,7 +2239,7 @@ index 87b2b07e..4e052d54 100644
      /**
       * @return The scene's texture
       */
-@@ -175,6 +178,28 @@ private:
+@@ -175,6 +183,28 @@ private:
      GLuint m_shader = GL_NONE;
      // shader variables
      GLint g_Texture0 = GL_NONE;
@@ -2499,7 +2691,7 @@ index 505d18e7..0c9a2651 100644
       * @return The app that owns this driver
       */
 diff --git a/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.cpp b/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.cpp
-index e4b722d9..ce5902da 100644
+index e4b722d9..2adef7db 100644
 --- a/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.cpp
 +++ b/src/WallpaperEngine/Render/Drivers/WaylandOpenGLDriver.cpp
 @@ -17,6 +17,8 @@ extern "C" {
@@ -2548,7 +2740,18 @@ index e4b722d9..ce5902da 100644
  
  static void handlePointerAxis (void* data, wl_pointer* wl_pointer, uint32_t time, uint32_t axis, wl_fixed_t value) { }
  
-@@ -414,9 +436,9 @@ void WaylandOpenGLDriver::dispatchEventQueue () {
+@@ -183,8 +205,9 @@ void WaylandOpenGLDriver::initEGL () {
+     }
+ 
+     EGLint matchedConfigs = 0;
++    // no multisampling: the scene is drawn into its own buffer, the window only gets one full-screen rectangle
+     const EGLint CONFIG_ATTRIBUTES[] = {
+-	EGL_SURFACE_TYPE,    EGL_WINDOW_BIT, EGL_RED_SIZE, 1, EGL_GREEN_SIZE, 1, EGL_BLUE_SIZE, 1, EGL_SAMPLES, 4,
++	EGL_SURFACE_TYPE,    EGL_WINDOW_BIT, EGL_RED_SIZE, 1, EGL_GREEN_SIZE, 1, EGL_BLUE_SIZE, 1,
+ 	EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE,
+     };
+ 
+@@ -414,9 +437,9 @@ void WaylandOpenGLDriver::dispatchEventQueue () {
      // get the start time of the frame
      startTime = this->getRenderTime ();
  
@@ -2561,7 +2764,7 @@ index e4b722d9..ce5902da 100644
  
      m_frameCounter++;
  
-@@ -438,6 +460,42 @@ float WaylandOpenGLDriver::getRenderTime () const {
+@@ -438,6 +461,42 @@ float WaylandOpenGLDriver::getRenderTime () const {
  	/ 1000000.0;
  }
  
@@ -3567,7 +3770,7 @@ index d04194a5..0fe746cb 100644
      // Last known resolution for detecting changes
      float m_lastScreenWidth { 0.0f };
 diff --git a/src/WallpaperEngine/Render/Objects/CRenderable.cpp b/src/WallpaperEngine/Render/Objects/CRenderable.cpp
-index f4efc349..163d35b2 100644
+index f4efc349..6cec1319 100644
 --- a/src/WallpaperEngine/Render/Objects/CRenderable.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CRenderable.cpp
 @@ -1,5 +1,8 @@
@@ -3579,6 +3782,15 @@ index f4efc349..163d35b2 100644
  #include "WallpaperEngine/Data/Model/Material.h"
  #include "WallpaperEngine/Data/Model/Object.h"
  #include "WallpaperEngine/Data/Parsers/MaterialParser.h"
+@@ -20,7 +23,7 @@ void CRenderable::detectTexture () {
+ 	if (textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0) {
+ 	    this->m_texture = this->getScene ().findFBO (textureName);
+ 	} else {
+-	    this->m_texture = this->getContext ().resolveTexture (textureName);
++	    this->m_texture = this->getContext ().resolveTexture (textureName, this->getAssetLocator ());
+ 	}
+     }
+ }
 @@ -38,4 +41,100 @@ void CRenderable::setup () {
  
  std::shared_ptr<const TextureProvider> CRenderable::getTexture () const { return this->m_texture; }
@@ -3724,10 +3936,10 @@ index f9c835c2..0304e6d6 100644
      std::shared_ptr<const TextureProvider> m_texture = nullptr;
      const Material& m_material;
 diff --git a/src/WallpaperEngine/Render/Objects/CSound.cpp b/src/WallpaperEngine/Render/Objects/CSound.cpp
-index 53dd352e..ef267b2b 100644
+index 53dd352e..a85f5c7b 100644
 --- a/src/WallpaperEngine/Render/Objects/CSound.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CSound.cpp
-@@ -1,12 +1,22 @@
+@@ -1,18 +1,35 @@
  #include <SDL.h>
  
 +#include <algorithm>
@@ -3750,7 +3962,21 @@ index 53dd352e..ef267b2b 100644
      if (this->getContext ().getApp ().getContext ().settings.audio.enabled) {
  	this->load ();
      }
-@@ -23,15 +33,152 @@ CSound::~CSound () {
+ }
+ 
+-CSound::~CSound () {
++CSound::~CSound () { this->release (); }
++
++void CSound::release () {
++    this->m_playing = false;
++    this->m_tracks.clear ();
++    this->m_order.clear ();
++    this->m_orderPosition = 0;
++
+     // free all the sound buffers and streams
+     for (const auto& stream : this->m_audioStreams) {
+ 	this->getScene ().getAudioContext ().removeStream (stream.first);
+@@ -23,15 +40,152 @@ CSound::~CSound () {
  }
  
  void CSound::load () {
@@ -3776,7 +4002,7 @@ index 53dd352e..ef267b2b 100644
  	// add the stream to the context so it can be played
  	this->m_audioStreams.insert_or_assign (this->getScene ().getAudioContext ().addStream (stream), stream);
 +	this->m_tracks.push_back (stream);
-     }
++    }
 +
 +    if (playlist) {
 +	this->shuffleOrder ();
@@ -3804,7 +4030,7 @@ index 53dd352e..ef267b2b 100644
 +    // don't play the same track twice in a row across a reshuffle
 +    if (this->m_order.size () > 1 && this->m_order.front () == last) {
 +	std::swap (this->m_order.front (), this->m_order.back ());
-+    }
+     }
 +
 +    this->m_orderPosition = 0;
 +}
@@ -3905,7 +4131,7 @@ index 53dd352e..ef267b2b 100644
 +    }
 +}
 diff --git a/src/WallpaperEngine/Render/Objects/CSound.h b/src/WallpaperEngine/Render/Objects/CSound.h
-index b056412b..a8a3af1f 100644
+index b056412b..25590ff3 100644
 --- a/src/WallpaperEngine/Render/Objects/CSound.h
 +++ b/src/WallpaperEngine/Render/Objects/CSound.h
 @@ -3,6 +3,9 @@
@@ -3918,7 +4144,7 @@ index b056412b..a8a3af1f 100644
  using namespace WallpaperEngine;
  
  namespace WallpaperEngine::Render::Wallpapers {
-@@ -18,12 +21,39 @@ public:
+@@ -18,12 +21,41 @@ public:
      ~CSound () override;
  
      void render () override;
@@ -3932,6 +4158,8 @@ index b056412b..a8a3af1f 100644
 +    void play ();
 +    void stop ();
 +    [[nodiscard]] bool isPlaying () const;
++    /** Ends the sound for good and frees its streams and reader threads; the layer stays, silent, for scripts */
++    void release ();
 +
 +    /** Volume of this layer (0..1): starts from the scene's value, scripts may change it */
 +    void setVolume (float volume);
@@ -4468,7 +4696,7 @@ index 06c413f0..78e7fad9 100644
      void initScriptLayer ();
  
 diff --git a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
-index e93c2937..f933f608 100644
+index e93c2937..50b37b68 100644
 --- a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
 +++ b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
 @@ -214,7 +214,9 @@ std::shared_ptr<const TextureProvider> CPass::resolveTexture0 () {
@@ -4494,6 +4722,60 @@ index e93c2937..f933f608 100644
  
      for (const auto& frameCur : texture->getFrames ()) {
  	currentRenderTime -= frameCur->frametime;
+@@ -703,7 +704,7 @@ void CPass::setupTextureUniforms () {
+ 	try {
+ 	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
+ 		? this->resolveFBO (textureName)
+-		: this->getContext ().resolveTexture (textureName);
++		: this->getContext ().resolveTexture (textureName, this->m_renderable.getAssetLocator ());
+ 
+ 	    // create chain entry
+ 	    this->m_textures[index] = std::make_shared<TextureChainEntry> (TextureChainEntry {
+@@ -719,7 +720,7 @@ void CPass::setupTextureUniforms () {
+ 	try {
+ 	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
+ 		? this->resolveFBO (textureName)
+-		: this->getContext ().resolveTexture (textureName);
++		: this->getContext ().resolveTexture (textureName, this->m_renderable.getAssetLocator ());
+ 
+ 	    const auto it = this->m_textures.find (index);
+ 	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
+@@ -737,7 +738,7 @@ void CPass::setupTextureUniforms () {
+ 	try {
+ 	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
+ 		? this->resolveFBO (textureName)
+-		: this->getContext ().resolveTexture (textureName);
++		: this->getContext ().resolveTexture (textureName, this->m_renderable.getAssetLocator ());
+ 
+ 	    const auto it = this->m_textures.find (index);
+ 	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
+@@ -755,7 +756,7 @@ void CPass::setupTextureUniforms () {
+ 	try {
+ 	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
+ 		? this->resolveFBO (textureName)
+-		: this->getContext ().resolveTexture (textureName);
++		: this->getContext ().resolveTexture (textureName, this->m_renderable.getAssetLocator ());
+ 
+ 	    const auto it = this->m_textures.find (index);
+ 	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
+@@ -774,7 +775,7 @@ void CPass::setupTextureUniforms () {
+ 	try {
+ 	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
+ 		? this->resolveFBO (textureName)
+-		: this->getContext ().resolveTexture (textureName);
++		: this->getContext ().resolveTexture (textureName, this->m_renderable.getAssetLocator ());
+ 
+ 	    const auto it = this->m_textures.find (index);
+ 	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
+@@ -792,7 +793,7 @@ void CPass::setupTextureUniforms () {
+ 	try {
+ 	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
+ 		? this->resolveFBO (textureName)
+-		: this->getContext ().resolveTexture (textureName);
++		: this->getContext ().resolveTexture (textureName, this->m_renderable.getAssetLocator ());
+ 
+ 	    const auto it = this->m_textures.find (index);
+ 	    const auto chain = std::make_shared<TextureChainEntry> (TextureChainEntry {
 @@ -857,13 +858,15 @@ void CPass::setupUniforms () {
      this->addUniform ("g_LightAmbientColor", sceneData.colors.ambient->value->getVec3 ());
      this->addUniform ("g_LightSkylightColor", sceneData.colors.skylight->value->getVec3 ());
@@ -4526,10 +4808,10 @@ index e93c2937..f933f608 100644
      this->addUniform ("g_TexelSize", glm::vec2 (1.0 / scene.getWidth (), 1.0 / scene.getHeight ()));
 diff --git a/src/WallpaperEngine/Render/Objects/Puppet.cpp b/src/WallpaperEngine/Render/Objects/Puppet.cpp
 new file mode 100644
-index 00000000..c809a748
+index 00000000..d23a28be
 --- /dev/null
 +++ b/src/WallpaperEngine/Render/Objects/Puppet.cpp
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,498 @@
 +#include "Puppet.h"
 +
 +#include <algorithm>
@@ -4765,7 +5047,7 @@ index 00000000..c809a748
 +
 +    // optional blocks: a bad skeleton or animation block keeps the static mesh
 +    try {
-+	while (reader.peek ("MDL")) {
++	while (reader.peek ("MDL") || reader.peek ("MDAT")) {
 +	    if (reader.peek ("MDLS")) {
 +		const int version = tagVersion (reader.string ());
 +		const auto end = reader.next<uint32_t> ();
@@ -4855,8 +5137,16 @@ index 00000000..c809a748
 +		    puppet->animations.emplace (animation.id, std::move (animation));
 +		}
 +		reader.seek (end);
++	    } else if (reader.peek ("MDAT")) {
++		// attachment points: not used, but the animations come after them
++		(void) reader.string ();
++		const auto end = reader.next<uint32_t> ();
++		if (end < reader.offset ()) {
++		    throw std::runtime_error ("attachment block ends before it starts");
++		}
++		reader.seek (end);
 +	    } else {
-+		// MDAT/MDMP/MDLE: not needed for playback yet
++		// MDMP/MDLE: not needed for playback yet
 +		break;
 +	    }
 +	}
@@ -5123,7 +5413,7 @@ index 00000000..87b80956
 +};
 +} // namespace WallpaperEngine::Render::Objects
 diff --git a/src/WallpaperEngine/Render/RenderContext.cpp b/src/WallpaperEngine/Render/RenderContext.cpp
-index af0112ea..8502426a 100644
+index af0112ea..d40bfdc3 100644
 --- a/src/WallpaperEngine/Render/RenderContext.cpp
 +++ b/src/WallpaperEngine/Render/RenderContext.cpp
 @@ -37,6 +37,7 @@ void RenderContext::render (Drivers::Output::OutputViewport* viewport) {
@@ -5134,7 +5424,7 @@ index af0112ea..8502426a 100644
  }
  
  void RenderContext::setWallpaper (const std::string& display, std::shared_ptr<CWallpaper> wallpaper) {
-@@ -50,6 +51,12 @@ void RenderContext::setPause (const bool newState) const {
+@@ -50,6 +51,24 @@ void RenderContext::setPause (const bool newState) const {
      }
  }
  
@@ -5144,22 +5434,68 @@ index af0112ea..8502426a 100644
 +    }
 +}
 +
++void RenderContext::tickPaused () const {
++    for (const auto& [name, viewport] : this->getOutput ().getViewports ()) {
++	if (!viewport->paused) {
++	    continue;
++	}
++
++	if (const auto ref = this->m_wallpapers.find (name); ref != this->m_wallpapers.end ()) {
++	    ref->second->tickPaused ();
++	}
++    }
++}
++
  Input::InputContext& RenderContext::getInputContext () const { return this->m_driver.getInputContext (); }
  
  const WallpaperApplication& RenderContext::getApp () const { return this->m_app; }
+@@ -58,8 +77,10 @@ const Drivers::VideoDriver& RenderContext::getDriver () const { return this->m_d
+ 
+ const Drivers::Output::Output& RenderContext::getOutput () const { return this->m_driver.getOutput (); }
+ 
+-std::shared_ptr<const TextureProvider> RenderContext::resolveTexture (const std::string& name) const {
+-    return this->m_textureCache->resolve (name);
++std::shared_ptr<const TextureProvider> RenderContext::resolveTexture (
++    const std::string& name, const Assets::AssetLocator& locator
++) const {
++    return this->m_textureCache->resolve (name, locator);
+ }
+ 
+ const std::map<std::string, std::shared_ptr<CWallpaper>>& RenderContext::getWallpapers () const {
 diff --git a/src/WallpaperEngine/Render/RenderContext.h b/src/WallpaperEngine/Render/RenderContext.h
-index 798e924b..8af79b1d 100644
+index 798e924b..e31817db 100644
 --- a/src/WallpaperEngine/Render/RenderContext.h
 +++ b/src/WallpaperEngine/Render/RenderContext.h
-@@ -40,6 +40,8 @@ namespace Render {
+@@ -12,6 +12,10 @@
+ #include "WallpaperEngine/Render/Drivers/Output/OutputViewport.h"
+ #include "WallpaperEngine/Render/Drivers/VideoDriver.h"
+ 
++namespace WallpaperEngine::Assets {
++class AssetLocator;
++}
++
+ namespace WallpaperEngine {
+ namespace Application {
+     class WallpaperApplication;
+@@ -40,11 +44,17 @@ namespace Render {
  	void render (Drivers::Output::OutputViewport* viewport);
  	void setWallpaper (const std::string& display, std::shared_ptr<CWallpaper> wallpaper);
  	void setPause (bool newState) const;
 +	/** Pauses (or resumes) the wallpaper of one output only */
 +	void setPause (const std::string& display, bool newState) const;
++	/** Lets the wallpapers of paused outputs do what must go on without drawing */
++	void tickPaused () const;
  	[[nodiscard]] Input::InputContext& getInputContext () const;
  	[[nodiscard]] const WallpaperApplication& getApp () const;
  	[[nodiscard]] const Drivers::VideoDriver& getDriver () const;
+ 	[[nodiscard]] const Drivers::Output::Output& getOutput () const;
+-	[[nodiscard]] std::shared_ptr<const TextureProvider> resolveTexture (const std::string& name) const;
++	[[nodiscard]] std::shared_ptr<const TextureProvider> resolveTexture (
++	    const std::string& name, const Assets::AssetLocator& locator
++	) const;
+ 	[[nodiscard]] const std::map<std::string, std::shared_ptr<CWallpaper>>& getWallpapers () const;
+ 	[[nodiscard]] Media::MediaSource& getMediaSource () const;
+ 
 diff --git a/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp b/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp
 index dd4f4d45..0b2965f3 100644
 --- a/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp
@@ -5969,8 +6305,141 @@ index fcc03fcd..4e56af8c 100644
  
      // the pass itself handles shader compilation, the unit doesn't have enough information for this step
      return this->m_final;
+diff --git a/src/WallpaperEngine/Render/TextureCache.cpp b/src/WallpaperEngine/Render/TextureCache.cpp
+index 862c5f08..87d0ee41 100644
+--- a/src/WallpaperEngine/Render/TextureCache.cpp
++++ b/src/WallpaperEngine/Render/TextureCache.cpp
+@@ -56,41 +56,59 @@ TextureCache::TextureCache (RenderContext& context) : Helpers::ContextAware (con
+ 
+ TextureCache::~TextureCache () { this->m_mediaCallback (); }
+ 
+-std::shared_ptr<const TextureProvider> TextureCache::resolve (const std::string& filename) {
++std::shared_ptr<const TextureProvider>
++TextureCache::resolve (const std::string& filename, const Assets::AssetLocator& locator) {
+     if (const auto found = this->m_textureCache.find (filename); found != this->m_textureCache.end ()) {
+ 	return found->second;
+     }
+ 
+-    // search for the texture in all the different containers just in case
+-    for (const auto& project : this->getContext ().getApp ().getBackgrounds () | std::views::values) {
+-	try {
+-	    const auto contents = project->assetLocator->texture (filename);
+-	    auto stream = BinaryReader (contents);
++    const auto key = std::make_pair (locator.getSource (), filename);
+ 
+-	    // Create metadata loader lambda that captures the assetLocator
+-	    // so we need to construct the full path here
+-	    auto metadataLoader = [&project] (const std::string& metaFilename) -> std::string {
+-		std::filesystem::path fullPath = std::filesystem::path ("materials") / metaFilename;
+-		return project->assetLocator->readString (fullPath);
+-	    };
++    if (const auto found = this->m_wallpaperTextures.find (key); found != this->m_wallpaperTextures.end ()) {
++	return found->second;
++    }
++
++    auto texture = this->load (filename, locator);
++
++    // not in the wallpaper that asks: search the others just in case
++    if (texture == nullptr) {
++	for (const auto& project : this->getContext ().getApp ().getBackgrounds () | std::views::values) {
++	    if (texture = this->load (filename, *project->assetLocator); texture != nullptr) {
++		break;
++	    }
++	}
++    }
++
++    if (texture == nullptr) {
++	// TODO: FILL IN WITH A CHECKERED PATTERN TEXTURE INSTEAD?
++	throw AssetLoadException ("Cannot find file", filename, std::error_code ());
++    }
++
++    this->m_wallpaperTextures.insert_or_assign (key, texture);
++    return texture;
++}
++
++std::shared_ptr<const TextureProvider>
++TextureCache::load (const std::string& filename, const Assets::AssetLocator& locator) {
++    try {
++	const auto contents = locator.texture (filename);
++	auto stream = BinaryReader (contents);
+ 
+-	    auto parsedTexture = TextureParser::parse (stream, filename, metadataLoader);
+-	    auto texture = std::make_shared<CTexture> (this->getContext (), std::move (parsedTexture));
++	auto metadataLoader = [&locator] (const std::string& metaFilename) -> std::string {
++	    return locator.readString (std::filesystem::path ("materials") / metaFilename);
++	};
++
++	auto parsedTexture = TextureParser::parse (stream, filename, metadataLoader);
++	auto texture = std::make_shared<CTexture> (this->getContext (), std::move (parsedTexture));
+ 
+ #if !NDEBUG
+-	    glObjectLabel (GL_TEXTURE, texture->getTextureID (0), -1, filename.c_str ());
++	glObjectLabel (GL_TEXTURE, texture->getTextureID (0), -1, filename.c_str ());
+ #endif
+ 
+-	    this->store (filename, texture);
+-
+-	    return texture;
+-	} catch (AssetLoadException&) {
+-	    // ignored, this happens if we're looking at the wrong background
+-	}
++	return texture;
++    } catch (AssetLoadException&) {
++	return nullptr;
+     }
+-
+-    // TODO: FILL IN WITH A CHECKERED PATTERN TEXTURE INSTEAD?
+-    throw AssetLoadException ("Cannot find file", filename, std::error_code ());
+ }
+ 
+ void TextureCache::store (const std::string& name, std::shared_ptr<const TextureProvider> texture) {
+diff --git a/src/WallpaperEngine/Render/TextureCache.h b/src/WallpaperEngine/Render/TextureCache.h
+index 0485a03c..2f42197c 100644
+--- a/src/WallpaperEngine/Render/TextureCache.h
++++ b/src/WallpaperEngine/Render/TextureCache.h
+@@ -9,6 +9,10 @@
+ #include "WallpaperEngine/Render/Helpers/ContextAware.h"
+ #include "WallpaperEngine/Render/RenderContext.h"
+ 
++namespace WallpaperEngine::Assets {
++class AssetLocator;
++}
++
+ using namespace WallpaperEngine::Render;
+ 
+ namespace WallpaperEngine::Render {
+@@ -29,12 +33,14 @@ public:
+      * If the texture was not loaded yet, it tries to load it from the container
+      *
+      * @param filename
++     * @param locator The wallpaper asking: its own file wins over one of the same name in another wallpaper
+      * @return
+      */
+-    std::shared_ptr<const TextureProvider> resolve (const std::string& filename);
++    std::shared_ptr<const TextureProvider>
++    resolve (const std::string& filename, const Assets::AssetLocator& locator);
+ 
+     /**
+-     * Registers a texture in the cache
++     * Registers a texture in the cache for every wallpaper
+      *
+      * @param name
+      * @param texture
+@@ -46,7 +52,11 @@ private:
+     std::shared_ptr<const AlbumTexture> m_previousThumbnail = nullptr;
+     /** The current album thumbnail texture */
+     std::shared_ptr<const AlbumTexture> m_currentThumbnail = nullptr;
+-    /** Cached textures */
++    std::shared_ptr<const TextureProvider> load (const std::string& filename, const Assets::AssetLocator& locator);
++
++    /** Textures of single wallpapers, by wallpaper path and file name; screens with the same wallpaper share them */
++    std::map<std::pair<std::string, std::string>, std::shared_ptr<const TextureProvider>> m_wallpaperTextures = {};
++    /** Textures every wallpaper sees, by name */
+     std::map<std::string, std::shared_ptr<const TextureProvider>> m_textureCache = {};
+     /** The callback to de-register media events */
+     std::function<void ()> m_mediaCallback;
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
-index ab63d78e..9c34c611 100644
+index ab63d78e..4e021a3d 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 @@ -11,6 +11,11 @@
@@ -5999,7 +6468,7 @@ index ab63d78e..9c34c611 100644
  	    this->addObjectToRenderOrder (**depIt);
  	} else {
  	    sLog.error ("Cannot find dependency ", dep, " for object ", object.id);
-@@ -318,11 +330,24 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
+@@ -318,11 +330,19 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
  	const glm::vec2 centeredMouse = this->m_mousePosition - glm::vec2 (0.5f, 0.5f);
  	this->m_parallaxDisplacement
  	    = glm::mix (this->m_parallaxDisplacement, (centeredMouse * amount) * influence, delay);
@@ -6014,17 +6483,12 @@ index ab63d78e..9c34c611 100644
      // run a tick in the javascript logic
      this->getScriptEngine ().tick ();
  
-+    // advance sound playlists (independent of visibility and render order)
-+    for (const auto& cur : this->m_objects | std::views::values) {
-+	if (cur->is<Objects::CSound> ()) {
-+	    cur->as<Objects::CSound> ()->tick ();
-+	}
-+    }
++    this->tickSounds ();
 +
      // update main textures for images
      for (const auto& cur : this->m_objectsByRenderOrder) {
  	if (!cur->is<Objects::CImage> ()) {
-@@ -361,6 +386,9 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
+@@ -361,11 +381,22 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
  	if (std::ranges::find (debug.skipObjects, cur->getId ()) != debug.skipObjects.end ()) {
  	    continue;
  	}
@@ -6034,7 +6498,20 @@ index ab63d78e..9c34c611 100644
  
  	cur->render ();
      }
-@@ -393,6 +421,49 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
+ }
+ 
++void CScene::tickSounds () {
++    for (const auto& cur : this->m_objects | std::views::values) {
++	if (cur->is<Objects::CSound> ()) {
++	    cur->as<Objects::CSound> ()->tick ();
++	}
++    }
++}
++
+ void CScene::updateMouse (const glm::ivec4& viewport) {
+     // update virtual mouse position first
+     const glm::dvec2 position = this->getContext ().getInputContext ().getMouseInput ().position ();
+@@ -393,6 +424,49 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
  
      this->m_mousePosition.x = this->m_mousePositionNormalized.x;
      this->m_mousePosition.y = uvs.vstart + mouseY * (uvs.vend - uvs.vstart);
@@ -6084,7 +6561,7 @@ index ab63d78e..9c34c611 100644
  }
  
  const Scene& CScene::getScene () const { return *this->getWallpaperData ().as<Scene> (); }
-@@ -425,7 +496,183 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
+@@ -425,7 +499,187 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
  
  const std::vector<CObject*>& CScene::getObjectsByRenderOrder () const { return this->m_objectsByRenderOrder; }
  
@@ -6262,6 +6739,10 @@ index ab63d78e..9c34c611 100644
 +
 +    std::erase (this->m_objectsByRenderOrder, object->second);
 +
++    if (object->second->is<Objects::CSound> ()) {
++	object->second->as<Objects::CSound> ()->release ();
++    }
++
 +    if (const auto image = this->m_runtimeLayerImages.find (id); image != this->m_runtimeLayerImages.end ()) {
 +	this->m_destroyedRuntimeLayers.emplace (image->second, object->second);
 +    }
@@ -6269,7 +6750,7 @@ index ab63d78e..9c34c611 100644
 +    return true;
 +}
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.h b/src/WallpaperEngine/Render/Wallpapers/CScene.h
-index 9e12f3f2..161b52eb 100644
+index 9e12f3f2..7ba727c6 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.h
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.h
 @@ -2,6 +2,7 @@
@@ -6280,7 +6761,7 @@ index 9e12f3f2..161b52eb 100644
  #include "WallpaperEngine/Render/CWallpaper.h"
  #include "WallpaperEngine/Scripting/ScriptEngine.h"
  
-@@ -40,10 +41,41 @@ public:
+@@ -40,12 +41,48 @@ public:
      const glm::vec2* getMousePosition () const;
      const glm::vec2* getMousePositionLast () const;
      const glm::vec2* getMousePositionNormalized () const;
@@ -6319,10 +6800,17 @@ index 9e12f3f2..161b52eb 100644
 +    bool destroyRuntimeLayer (int id);
 +    /** puts a runtime layer in render order: on top, below the bloom pass */
 +    CObject* placeRuntimeLayer (CObject* object);
++
++    /** Sound playlists play on while nothing is drawn */
++    void tickPaused () override { this->tickSounds (); }
  
  protected:
++    /** Moves sound playlists to their next track; independent of visibility and render order */
++    void tickSounds ();
      void renderFrame (const glm::ivec4& viewport) override;
-@@ -61,12 +93,25 @@ private:
+     void updateMouse (const glm::ivec4& viewport);
+ 
+@@ -61,12 +98,25 @@ private:
      ObjectUniquePtr m_bloomObjectData;
      CObject* m_bloomObject = nullptr;
      std::map<int, CObject*> m_objects = {};

@@ -9,3 +9,4 @@
 /.cache/
 *.log
 *.pkg.tar.zst
+/prebuilt/

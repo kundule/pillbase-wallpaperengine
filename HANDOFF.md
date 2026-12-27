@@ -3,7 +3,25 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-18, round 25: per-output pause, pkgrel 25 INSTALLED, end-to-end test passed)
+## START HERE (2026-12-27, round 26: seven fixes from the review, pkgrel 26 INSTALLED)
+Source: ~/Ricelin/wallpaperengine-review-2026-12-27.md findings 1, 2, 3, 4, 5, 8, 9.
+- Sound playlists go on while an output is paused (CWallpaper::tickPaused, CScene::tickSounds).
+- Media player: asked every 2 s instead of every frame; in between the position runs on from the clock at 4 Hz
+  (DBusMediaSource::advancePosition). Calls time out after 250 ms, was ~25 s. No exit when the bus drops us.
+- TextureCache is keyed by wallpaper path + name (AssetLocator::getSource): before, two wallpapers in one process
+  with a texture of the same name shared the first one loaded. Same wallpaper on two screens still shares.
+- Puppet: MDAT blocks are skipped, so the animations after them load.
+- EGL config without 4x MSAA: ~60 MB VRAM less per 1440p output.
+- destroyLayer on a sound frees its streams and threads (CSound::release).
+- Tested old vs new: 25 scenes same picture and error counts; each fix has its own before/after test.
+  To capture engine audio use SDL_AUDIODRIVER=disk + SDL_DISKAUDIOFILE; PULSE_SINK is ignored.
+- Persona 5 measured at 5.1 GB VRAM on one screen. Next: create layer buffers on first use
+  (~/Ricelin/persona5-memory-review-2026-12-27.md, prototype patch beside it: 5.1 -> 1.1 GB).
+- Steam replaced Persona 5 with a web version on 2026-12-27; the old scene is in ~/Ricelin/persona5-old-scene.
+- make-prebuilt.sh builds the package for the GitHub release (generic processor, nothing of this PC inside).
+- cmake is needed to build and had been removed by an orphan cleanup.
+
+## Previous START HERE (2026-12-18, round 25: per-output pause, pkgrel 25 INSTALLED, end-to-end test passed)
 - Why: user saw ~40% GPU "utilisation" for a simple scene. Measured with hwmon power1_average (gpu_busy_percent is
   inflated at low clocks): idle desktop 22 W, live wallpaper 2 engines @30 fps 37 W, @20 fps 31 W, one process for
   both screens @20 fps 32 W. The cost is GPU wakeups, not drawing. So: fewer frames, or none when nobody sees them.
