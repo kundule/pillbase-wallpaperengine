@@ -1,7 +1,7 @@
 {
-  "version": "r643.a0ddce58-29",
+  "version": "r643.a0ddce58-30",
   "arch": "x86_64",
-  "file": "linux-wallpaperengine-ricelin-r643.a0ddce58-29-x86_64.pkg.tar.zst",
-  "sha256": "ef8168d6c9db143118d4bc2a567b4500dd8cc6d635f753f76266d69c9e0f8802",
-  "size": 108335806
+  "file": "linux-wallpaperengine-ricelin-r643.a0ddce58-30-x86_64.pkg.tar.zst",
+  "sha256": "6fea775be3e006bd0c89317ac3ad75f4d3117f70c0d94157768a6122805a3f72",
+  "size": 108328599
 }
