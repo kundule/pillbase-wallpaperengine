@@ -3,7 +3,11 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-28, round 30: broken files, songs that end, pkgrel 30 INSTALLED, next song + loop confirmed by the user)
+## START HERE (2026-12-28, pkgrel 31: same engine as 30, licences added)
+- package () installs the licences of the engine, CEF, Chromium and the bundled libraries to /usr/share/licenses/. When upstream
+  adds a library to src/External, add its licence there. No change to the engine itself.
+
+## Previous START HERE (2026-12-28, round 30: broken files, songs that end, pkgrel 30 INSTALLED, next song + loop confirmed by the user)
 Source: ~/Ricelin/break-it-2026-12-27/engine.md, all parser, particle, text and shader findings. Web wallpapers (web security off,
 old Chromium) and the MPRIS cover art path are still open.
 - Songs: a sound with playbackmode single stayed isPlaying () after its end, so Persona 5's and Sonic's players never went on to the
