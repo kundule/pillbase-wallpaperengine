@@ -218,7 +218,7 @@ index 6a73fe92..620981fd 100644
              .take = false,
              .delay = 5,
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..d8d49701 100644
+index c9107afc..35452aca 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
 @@ -25,6 +25,10 @@
@@ -250,14 +250,25 @@ index c9107afc..d8d49701 100644
      // initialize player dbus (update every 2 seconds)
      m_mediaSource = std::make_unique<WallpaperEngine::Media::DBusMediaSource> (std::chrono::milliseconds (2000));
  }
-@@ -225,6 +240,7 @@ void WallpaperApplication::loadBackgrounds () {
+@@ -225,7 +240,8 @@ void WallpaperApplication::loadBackgrounds () {
  
  ProjectUniquePtr WallpaperApplication::loadBackground (const std::string& bg) {
      auto container = this->setupAssetLocator (bg);
+-    auto json = WallpaperEngine::Data::JSON::JSON::parse (container->readString ("project.json"));
 +    container->setSource (bg);
-     auto json = WallpaperEngine::Data::JSON::JSON::parse (container->readString ("project.json"));
++    auto json = WallpaperEngine::Data::JSON::parseUntrusted (container->readString ("project.json"));
  
      // when a background is loaded, reset the screenshot variables
+     // this allows taking screenshots after a background changes
+@@ -348,7 +364,7 @@ bool WallpaperApplication::preflightWallpaper (const std::string& path) {
+     try {
+ 	// avoid mutating state, just ensure project.json parses
+ 	auto container = this->setupAssetLocator (path);
+-	const auto json = WallpaperEngine::Data::JSON::JSON::parse (container->readString ("project.json"));
++	const auto json = WallpaperEngine::Data::JSON::parseUntrusted (container->readString ("project.json"));
+ 	if (!json.contains ("type") || !json.contains ("file")) {
+ 	    sLog.error ("Preflight failed for ", path, ": missing required fields");
+ 	    return false;
 @@ -575,7 +591,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
  
  	// bind the wallpaper's FBO to read from it directly
@@ -879,6 +890,121 @@ index e13a2d53..b43c252e 100644
      }
  
      return Model::Color (
+diff --git a/src/WallpaperEngine/Data/JSON.h b/src/WallpaperEngine/Data/JSON.h
+index 9e2b64e9..e9d920e4 100644
+--- a/src/WallpaperEngine/Data/JSON.h
++++ b/src/WallpaperEngine/Data/JSON.h
+@@ -58,7 +58,7 @@ public:
+     }
+     [[nodiscard]] Model::Color get () const { return ColorBuilder::parse (this->base ().get<std::string> ()); }
+     [[nodiscard]] base_type require (const std::string& key, const std::string& message) const {
+-	auto base = this->base ();
++	const auto& base = this->base ();
+ 	const auto it = base.find (key);
+ 
+ 	if (it == base.end ()) {
+@@ -68,7 +68,7 @@ public:
+ 	return *it;
+     }
+     template <typename T> [[nodiscard]] T require (const std::string& key, const std::string& message) const {
+-	auto base = this->base ();
++	const auto& base = this->base ();
+ 	const auto it = base.find (key);
+ 
+ 	if (it == base.end ()) {
+@@ -77,8 +77,8 @@ public:
+ 
+ 	return (*it);
+     }
+-    [[nodiscard]] std::optional<base_type> optional (const std::string& key) const noexcept {
+-	auto base = this->base ();
++    [[nodiscard]] std::optional<base_type> optional (const std::string& key) const {
++	const auto& base = this->base ();
+ 	const auto it = base.find (key);
+ 	auto result = std::optional<base_type> {};
+ 
+@@ -88,25 +88,38 @@ public:
+ 
+ 	return result;
+     }
+-    template <typename T> [[nodiscard]] std::optional<T> optional (const std::string& key) const noexcept {
+-	auto base = this->base ();
++    template <typename T> [[nodiscard]] std::optional<T> optional (const std::string& key) const {
++	const auto& base = this->base ();
+ 	const auto it = base.find (key);
+ 
+ 	if (it == base.end () || it->is_null ()) {
+ 	    return std::nullopt;
+ 	}
+ 
+-	return *it;
++	try {
++	    const T value = *it;
++	    return value;
++	} catch (const std::exception& e) {
++	    // a value of the wrong type counts as missing, one bad field must not end the wallpaper
++	    sLog.error ("Ignoring value of ", key, ": ", e.what ());
++	    return std::nullopt;
++	}
+     }
+-    template <typename T> [[nodiscard]] T optional (const std::string& key, T defaultValue) const noexcept {
+-	auto base = this->base ();
++    template <typename T> [[nodiscard]] T optional (const std::string& key, T defaultValue) const {
++	const auto& base = this->base ();
+ 	const auto it = base.find (key);
+ 
+ 	if (it == base.end () || it->is_null ()) {
+ 	    return defaultValue;
+ 	}
+ 
+-	return (*it);
++	try {
++	    const T value = *it;
++	    return value;
++	} catch (const std::exception& e) {
++	    sLog.error ("Ignoring value of ", key, ": ", e.what ());
++	    return defaultValue;
++	}
+     }
+     [[nodiscard]] UserSettingUniquePtr user (const std::string& key, const Properties& properties) const;
+     template <typename T>
+@@ -155,4 +168,36 @@ private:
+     [[nodiscard]] const base_type& base () const { return *static_cast<const base_type*> (this); }
+ };
+ 
++/**
++ * JSON::parse for anything a wallpaper brings along. Copying and printing values is recursive, so a file nested
++ * hundreds of thousands deep would run out of stack; real ones stay under 20.
++ */
++[[nodiscard]] inline JSON parseUntrusted (const std::string& text) {
++    constexpr int maximumDepth = 200;
++    int depth = 0;
++    bool quoted = false;
++
++    for (size_t i = 0; i < text.size (); i++) {
++	const char c = text[i];
++
++	if (quoted) {
++	    if (c == '\\') {
++		i++;
++	    } else if (c == '"') {
++		quoted = false;
++	    }
++	} else if (c == '"') {
++	    quoted = true;
++	} else if (c == '[' || c == '{') {
++	    if (++depth > maximumDepth) {
++		sLog.exception ("JSON is nested too deep");
++	    }
++	} else if (c == ']' || c == '}') {
++	    depth--;
++	}
++    }
++
++    return JSON::parse (text);
++}
++
+ } // namespace WallpaperEngine::Data::JSON
 diff --git a/src/WallpaperEngine/Data/Model/DynamicValue.cpp b/src/WallpaperEngine/Data/Model/DynamicValue.cpp
 index d41028f0..4930fd47 100644
 --- a/src/WallpaperEngine/Data/Model/DynamicValue.cpp
@@ -1174,8 +1300,63 @@ index 777fa1a2..263842f6 100644
      return value;
  }
 \ No newline at end of file
+diff --git a/src/WallpaperEngine/Data/Parsers/EffectParser.cpp b/src/WallpaperEngine/Data/Parsers/EffectParser.cpp
+index d3d9450c..37e02fff 100644
+--- a/src/WallpaperEngine/Data/Parsers/EffectParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/EffectParser.cpp
+@@ -11,7 +11,7 @@ using namespace WallpaperEngine::Data::Parsers;
+ using namespace WallpaperEngine::Data::Model;
+ 
+ EffectUniquePtr EffectParser::load (const Project& project, const std::string& filename) {
+-    const auto effectJson = JSON::parse (project.assetLocator->readString (filename));
++    const auto effectJson = WallpaperEngine::Data::JSON::parseUntrusted (project.assetLocator->readString (filename));
+ 
+     return parse (effectJson, project);
+ }
+diff --git a/src/WallpaperEngine/Data/Parsers/MaterialParser.cpp b/src/WallpaperEngine/Data/Parsers/MaterialParser.cpp
+index 689fb803..6392077a 100644
+--- a/src/WallpaperEngine/Data/Parsers/MaterialParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/MaterialParser.cpp
+@@ -10,15 +10,22 @@ using namespace WallpaperEngine::Data::Parsers;
+ using namespace WallpaperEngine::Data::Model;
+ 
+ MaterialUniquePtr MaterialParser::load (const Project& project, const std::string& filename) {
+-    const auto materialJson = JSON::parse (project.assetLocator->readString (filename));
++    const auto materialJson = WallpaperEngine::Data::JSON::parseUntrusted (project.assetLocator->readString (filename));
+ 
+     return parse (materialJson, filename, project);
+ }
+ 
+ MaterialUniquePtr MaterialParser::parse (const JSON& it, const std::string& filename, const Project& project) {
++    auto passes = parsePasses (it.require ("passes", "Material must have passes to render"), project);
++
++    // everything that draws a material starts from its first pass
++    if (passes.empty ()) {
++	sLog.exception ("Material without passes: ", filename);
++    }
++
+     return std::make_unique<Material> (Material {
+ 	.filename = filename,
+-	.passes = parsePasses (it.require ("passes", "Material must have passes to render"), project),
++	.passes = std::move (passes),
+     });
+ }
+ 
+diff --git a/src/WallpaperEngine/Data/Parsers/ModelParser.cpp b/src/WallpaperEngine/Data/Parsers/ModelParser.cpp
+index 9e90b44f..ce93ae17 100644
+--- a/src/WallpaperEngine/Data/Parsers/ModelParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/ModelParser.cpp
+@@ -11,7 +11,7 @@ using namespace WallpaperEngine::Data::Parsers;
+ using namespace WallpaperEngine::Data::Model;
+ 
+ ModelUniquePtr ModelParser::load (const Project& project, const std::string& filename) {
+-    const auto model = JSON::parse (project.assetLocator->readString (filename));
++    const auto model = WallpaperEngine::Data::JSON::parseUntrusted (project.assetLocator->readString (filename));
+ 
+     return parse (model, project, filename);
+ }
 diff --git a/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp b/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
-index 51f92f30..14e42096 100644
+index 51f92f30..3559bece 100644
 --- a/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
 @@ -45,6 +45,7 @@ ObjectUniquePtr ObjectParser::parse (const JSON& it, const Project& project) {
@@ -1240,6 +1421,15 @@ index 51f92f30..14e42096 100644
      });
  }
  
+@@ -345,7 +355,7 @@ ParticleUniquePtr ObjectParser::parseParticle (const JSON& it, const Project& pr
+ 	if (!particleFile.empty ()) {
+ 	    try {
+ 		particleJson
+-		    = WallpaperEngine::Data::JSON::JSON::parse (project.assetLocator->readString (particleFile));
++		    = WallpaperEngine::Data::JSON::parseUntrusted (project.assetLocator->readString (particleFile));
+ 	    } catch (std::runtime_error& e) {
+ 		sLog.error ("Cannot load particle file: ", particleFile, " - ", e.what ());
+ 	    }
 diff --git a/src/WallpaperEngine/Data/Parsers/ObjectParser.h b/src/WallpaperEngine/Data/Parsers/ObjectParser.h
 index 7e1c81e5..616c6309 100644
 --- a/src/WallpaperEngine/Data/Parsers/ObjectParser.h
@@ -1253,8 +1443,139 @@ index 7e1c81e5..616c6309 100644
      static ImageUniquePtr
      parseImage (const JSON& it, const Project& project, ObjectData base, const std::string& image);
      static ParticleUniquePtr parseParticle (const JSON& it, const Project& project, ObjectData base);
+diff --git a/src/WallpaperEngine/Data/Parsers/PackageParser.cpp b/src/WallpaperEngine/Data/Parsers/PackageParser.cpp
+index 53f0293e..92bc47c3 100644
+--- a/src/WallpaperEngine/Data/Parsers/PackageParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/PackageParser.cpp
+@@ -33,7 +33,7 @@ FileEntryList PackageParser::parseFileList (const BinaryReader& stream) {
+     FileEntryList result = {};
+     const uint32_t filesCount = stream.nextUInt32 ();
+ 
+-    result.reserve (filesCount);
++    // no reserve: the count comes from the file, and reading stops with an error where the file ends
+ 
+     for (uint32_t i = 0; i < filesCount; i++) {
+ 	result.push_back (
+diff --git a/src/WallpaperEngine/Data/Parsers/ProjectParser.cpp b/src/WallpaperEngine/Data/Parsers/ProjectParser.cpp
+index 02de380a..253d1718 100644
+--- a/src/WallpaperEngine/Data/Parsers/ProjectParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/ProjectParser.cpp
+@@ -76,7 +76,13 @@ Properties ProjectParser::parseProperties (const std::optional<JSON>& data) {
+     Properties result = {};
+ 
+     for (const auto& cur : properties.value ().items ()) {
+-	const auto& property = PropertyParser::parse (cur.value (), cur.key ());
++	PropertySharedPtr property;
++
++	try {
++	    property = PropertyParser::parse (cur.value (), cur.key ());
++	} catch (const std::exception& e) {
++	    sLog.error ("Skipping property ", cur.key (), ": ", e.what ());
++	}
+ 
+ 	// ignore properties that failed, these are generally groups
+ 	if (property == nullptr) {
+diff --git a/src/WallpaperEngine/Data/Parsers/TextureParser.cpp b/src/WallpaperEngine/Data/Parsers/TextureParser.cpp
+index 07065f23..7836c6b0 100644
+--- a/src/WallpaperEngine/Data/Parsers/TextureParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/TextureParser.cpp
+@@ -11,18 +11,56 @@
+ using namespace WallpaperEngine::Data::Assets;
+ using namespace WallpaperEngine::Data::Parsers;
+ 
++namespace {
++/** Bytes OpenGL reads for a mipmap. 0 for formats that are not uploaded as they are */
++uint64_t uploadSize (const TextureFormat format, const uint64_t width, const uint64_t height) {
++    const uint64_t blocks = ((width + 3) / 4) * ((height + 3) / 4);
++
++    switch (format) {
++	case TextureFormat_ARGB8888: return width * height * 4;
++	case TextureFormat_RG88: return width * height * 2;
++	case TextureFormat_R8: return width * height;
++	case TextureFormat_DXT1: return blocks * 8;
++	case TextureFormat_DXT3:
++	case TextureFormat_DXT5: return blocks * 16;
++	default: return 0;
++    }
++}
++} // namespace
++
+ TextureUniquePtr TextureParser::parse (const BinaryReader& file) {
+     auto result = std::make_unique<Texture> ();
+ 
+     parseTextureHeader (*result, file);
+     parseContainer (*result, file);
+ 
++    if (result->imageCount == 0) {
++	sLog.exception ("Texture without images");
++    }
++
++    const bool video = result->isVideoMp4 || result->flags & TextureFlags_Video;
++
+     for (uint32_t image = 0; image < result->imageCount; image++) {
+ 	const uint32_t mipmapCount = file.nextUInt32 ();
+ 	MipmapList mipmaps;
+ 
++	if (mipmapCount == 0) {
++	    sLog.exception ("Texture image without mipmaps");
++	}
++
+ 	for (uint32_t mipmap = 0; mipmap < mipmapCount; mipmap++) {
+-	    mipmaps.emplace_back (parseMipmap (file, *result));
++	    const auto& current = mipmaps.emplace_back (parseMipmap (file, *result));
++
++	    // the size is what the file says, the data is what it has: OpenGL would read past the end of it
++	    if (!video && result->freeImageFormat == FIF_UNKNOWN
++		&& (current->width > 65536 || current->height > 65536
++		    || uploadSize (result->format, current->width, current->height)
++			> static_cast<uint64_t> (current->uncompressedSize))) {
++		sLog.exception (
++		    "Texture has ", current->uncompressedSize, " bytes, not enough for ", current->width, "x",
++		    current->height
++		);
++	    }
+ 	}
+ 
+ 	result->images.emplace (image, mipmaps);
+@@ -70,6 +108,16 @@ MipmapSharedPtr TextureParser::parseMipmap (const BinaryReader& file, const Text
+ 	result->uncompressedSize = result->compressedSize;
+     }
+ 
++    const auto available = file.remaining ();
++
++    if (result->compressedSize < 0 || result->uncompressedSize < 0
++	|| static_cast<size_t> (result->compressedSize) > available
++	// LZ4 cannot shrink anything to less than 1/255
++	|| (result->compression == 1 ? result->uncompressedSize / 256 > result->compressedSize
++				     : static_cast<size_t> (result->uncompressedSize) > available)) {
++	sLog.exception ("Texture data does not fit the file");
++    }
++
+     result->uncompressedData = std::unique_ptr<char[]> (new char[result->uncompressedSize]);
+ 
+     if (result->compression == 1) {
+@@ -85,6 +133,8 @@ MipmapSharedPtr TextureParser::parseMipmap (const BinaryReader& file, const Text
+ 	if (bytes < 0) {
+ 	    sLog.exception ("Cannot decompress texture data, LZ4_decompress_safe returned an error");
+ 	}
++
++	result->uncompressedSize = bytes;
+     } else {
+ 	file.next (result->uncompressedData.get (), result->uncompressedSize);
+     }
+@@ -266,6 +316,10 @@ void TextureParser::parseAnimations (Texture& header, const BinaryReader& file)
+ 	}
+     }
+ 
++    if (header.frames.empty ()) {
++	sLog.exception ("Animated texture without frames");
++    }
++
+     // ensure gif width and height is right for TEXS0001, TEXS0002
+     if (header.animatedVersion == AnimatedVersion_TEXS0001 || header.animatedVersion == AnimatedVersion_TEXS0002) {
+ 	header.gifWidth = (*header.frames.begin ())->width1;
 diff --git a/src/WallpaperEngine/Data/Parsers/WallpaperParser.cpp b/src/WallpaperEngine/Data/Parsers/WallpaperParser.cpp
-index c108a0df..67c18f48 100644
+index c108a0df..05cbd42e 100644
 --- a/src/WallpaperEngine/Data/Parsers/WallpaperParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/WallpaperParser.cpp
 @@ -6,6 +6,11 @@
@@ -1335,7 +1656,7 @@ index c108a0df..67c18f48 100644
 +
  SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) {
 -    const auto scene = JSON::parse (project.assetLocator->readString (file));
-+    auto scene = JSON::parse (project.assetLocator->readString (file));
++    auto scene = WallpaperEngine::Data::JSON::parseUntrusted (project.assetLocator->readString (file));
 +    applyScenePatch (scene, project.workshopId);
      const auto camera = scene.require ("camera", "Scenes must have a camera section");
      const auto general = scene.require ("general", "Scenes must have a general section");
@@ -1353,6 +1674,123 @@ index c108a0df..67c18f48 100644
                  }
              },
              .objects = parseObjects (objects, project),
+@@ -97,7 +167,12 @@ ObjectList WallpaperParser::parseObjects (const JSON& objects, const Project& pr
+     ObjectList result = {};
+ 
+     for (const auto& cur : objects) {
+-	result.emplace_back (ObjectParser::parse (cur, project));
++	try {
++	    result.emplace_back (ObjectParser::parse (cur, project));
++	} catch (const std::exception& e) {
++	    // the rest of the scene can still be shown
++	    sLog.error ("Skipping an object that cannot be read: ", e.what ());
++	}
+     }
+ 
+     return result;
+diff --git a/src/WallpaperEngine/Data/Utils/BinaryReader.cpp b/src/WallpaperEngine/Data/Utils/BinaryReader.cpp
+index 883358a4..29bf1c51 100644
+--- a/src/WallpaperEngine/Data/Utils/BinaryReader.cpp
++++ b/src/WallpaperEngine/Data/Utils/BinaryReader.cpp
+@@ -2,6 +2,7 @@
+ #include <iostream>
+ 
+ #include "BinaryReader.h"
++#include "WallpaperEngine/Logging/Log.h"
+ 
+ #include <cstring>
+ 
+@@ -12,7 +13,7 @@ BinaryReader::BinaryReader (ReadStreamSharedPtr file) : m_input (std::move (file
+ uint32_t BinaryReader::nextUInt32 () const {
+     char buffer[4];
+ 
+-    this->m_input->read (buffer, 4);
++    this->next (buffer, 4);
+ 
+     if constexpr (std::endian::native == std::endian::little) {
+ 	return (buffer[3] & 0xFF) << 24 | (buffer[2] & 0xFF) << 16 | (buffer[1] & 0xFF) << 8 | (buffer[0] & 0xFF);
+@@ -24,7 +25,7 @@ uint32_t BinaryReader::nextUInt32 () const {
+ int BinaryReader::nextInt () const {
+     char buffer[4];
+ 
+-    this->m_input->read (buffer, 4);
++    this->next (buffer, 4);
+ 
+     if constexpr (std::endian::native == std::endian::little) {
+ 	return (buffer[3] & 0xFF) << 24 | (buffer[2] & 0xFF) << 16 | (buffer[1] & 0xFF) << 8 | (buffer[0] & 0xFF);
+@@ -37,7 +38,7 @@ float BinaryReader::nextFloat () const {
+     float result;
+     static_assert (std::endian::native == std::endian::little, "Only little endian is supported for floats");
+ 
+-    this->m_input->read (reinterpret_cast<char*> (&result), sizeof (result));
++    this->next (reinterpret_cast<char*> (&result), sizeof (result));
+ 
+     return result;
+ }
+@@ -53,20 +54,46 @@ std::string BinaryReader::nextNullTerminatedString () const {
+ }
+ 
+ std::string BinaryReader::nextSizedString () const {
+-    uint32_t length = this->nextUInt32 ();
++    const uint32_t length = this->nextUInt32 ();
++
++    // the length comes from the file: don't make room for more than it has
++    if (length > this->remaining ()) {
++	sLog.exception ("Unexpected end of file, wanted a string of ", length, " bytes");
++    }
++
+     std::string output (length, '\0');
+ 
+-    this->m_input->read (output.data (), length);
++    this->next (output.data (), length);
+ 
+     return output;
+ }
+ 
+-void BinaryReader::next (char* out, size_t size) const { this->m_input->read (out, size); }
++void BinaryReader::next (char* out, size_t size) const {
++    this->m_input->read (out, static_cast<std::streamsize> (size));
++
++    if (static_cast<size_t> (this->m_input->gcount ()) != size) {
++	sLog.exception ("Unexpected end of file");
++    }
++}
+ 
+ char BinaryReader::next () const {
+     char buffer;
+-    this->m_input->read (&buffer, 1);
++    this->next (&buffer, 1);
+     return buffer;
+ }
+ 
+ std::istream& BinaryReader::base () const { return *this->m_input; }
++
++size_t BinaryReader::remaining () const {
++    const std::streamoff current = this->m_input->tellg ();
++
++    if (current < 0) {
++	return 0;
++    }
++
++    this->m_input->seekg (0, std::ios::end);
++    const std::streamoff end = this->m_input->tellg ();
++    this->m_input->seekg (current, std::ios::beg);
++
++    return end > current ? static_cast<size_t> (end - current) : 0;
++}
+diff --git a/src/WallpaperEngine/Data/Utils/BinaryReader.h b/src/WallpaperEngine/Data/Utils/BinaryReader.h
+index ed6596b0..1455809e 100644
+--- a/src/WallpaperEngine/Data/Utils/BinaryReader.h
++++ b/src/WallpaperEngine/Data/Utils/BinaryReader.h
+@@ -21,6 +21,8 @@ public:
+     [[nodiscard]] char next () const;
+ 
+     [[nodiscard]] std::istream& base () const;
++    /** @return Bytes left after the current position. Reading past the end throws */
++    [[nodiscard]] size_t remaining () const;
+ 
+ private:
+     ReadStreamSharedPtr m_input;
 diff --git a/src/WallpaperEngine/Data/Utils/FileSectionStream.h b/src/WallpaperEngine/Data/Utils/FileSectionStream.h
 new file mode 100644
 index 00000000..bb6c959b
@@ -1471,7 +1909,7 @@ index 00000000..bb6c959b
 +};
 +} // namespace WallpaperEngine::Data::Utils
 diff --git a/src/WallpaperEngine/FileSystem/Adapters/Package.cpp b/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
-index fb34be60..37011ef1 100644
+index fb34be60..c595d62d 100644
 --- a/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
 +++ b/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
 @@ -6,6 +6,7 @@
@@ -1482,7 +1920,29 @@ index fb34be60..37011ef1 100644
  #include "WallpaperEngine/Data/Utils/MemoryStream.h"
  
  #include <algorithm>
-@@ -34,6 +35,29 @@ ReadStreamSharedPtr PackageAdapter::open (const std::filesystem::path& path) con
+@@ -23,17 +24,48 @@ ReadStreamSharedPtr PackageAdapter::open (const std::filesystem::path& path) con
+ 	throw std::filesystem::filesystem_error ("Cannot find file", path, std::error_code ());
+     }
+ 
++    // go to the file's position; an earlier read past the end must not make this one fail too
++    this->package->file->base ().clear ();
++    this->package->file->base ().seekg (
++	static_cast<std::streamoff> (it->get ()->offset) + static_cast<std::streamoff> (this->package->baseOffset),
++	std::ios::beg
++    );
++
++    if (it->get ()->length > this->package->file->remaining ()) {
++	throw std::filesystem::filesystem_error ("File reaches past the end of the package", path, std::error_code ());
++    }
++
+     // read file into memory
+     auto buffer = std::make_unique<char[]> (it->get ()->length);
+-
+-    // go to the file's position and read into the buffer
+-    this->package->file->base ().seekg (it->get ()->offset + this->package->baseOffset, std::ios::beg);
+     this->package->file->next (buffer.get (), it->get ()->length);
+ 
+     // create a memory stream and return that
      return std::make_shared<MemoryStream> (std::move (buffer), it->get ()->length);
  }
  
@@ -1512,7 +1972,7 @@ index fb34be60..37011ef1 100644
  bool PackageAdapter::exists (const std::filesystem::path& path) const {
      for (const auto& file : this->package->files) {
  	if (file->filename == path.string ()) {
-@@ -61,8 +85,12 @@ bool PackageFactory::handlesMountpoint (const std::filesystem::path& path) const
+@@ -61,8 +93,12 @@ bool PackageFactory::handlesMountpoint (const std::filesystem::path& path) const
  }
  
  AdapterSharedPtr PackageFactory::create (const std::filesystem::path& path) const {
@@ -2467,10 +2927,37 @@ index 88058046..4654adaa 100644
      float m_scale = 0;
      std::string m_name = "";
 diff --git a/src/WallpaperEngine/Render/CTexture.cpp b/src/WallpaperEngine/Render/CTexture.cpp
-index 475c4822..167997a7 100644
+index 475c4822..ff2372cd 100644
 --- a/src/WallpaperEngine/Render/CTexture.cpp
 +++ b/src/WallpaperEngine/Render/CTexture.cpp
-@@ -101,6 +101,11 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
+@@ -63,14 +63,24 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
+ 	    if (this->m_header->freeImageFormat != FIF_UNKNOWN) {
+ 		int fileChannels;
+ 
++		// a small file can claim to unpack into gigabytes
++		if (stbi_info_from_memory (
++			reinterpret_cast<unsigned char*> (mipmap->uncompressedData.get ()), mipmap->uncompressedSize,
++			&width, &height, &fileChannels
++		    )
++		    && (width > 16384 || height > 16384)) {
++		    sLog.exception ("Image is too large: ", width, "x", height);
++		}
++
+ 		dataptr = handle = stbi_load_from_memory (
+ 		    reinterpret_cast<unsigned char*> (mipmap->uncompressedData.get ()), mipmap->uncompressedSize,
+ 		    &width, &height, &fileChannels, 4
+ 		);
+ 	    } else {
++		// rows are not padded: with 1 or 2 bytes per pixel OpenGL's default of 4 reads too much
++		glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
++
+ 		if (this->m_header->format == TextureFormat_R8) {
+-		    // red textures are 1-byte-per-pixel, so it's alignment has to be set manually
+-		    glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+ 		    textureFormat = GL_RED;
+ 		} else if (this->m_header->format == TextureFormat_RG88) {
+ 		    textureFormat = GL_RG;
+@@ -101,6 +111,11 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
  		stbi_image_free (handle);
  	    }
  
@@ -4039,7 +4526,7 @@ index 07eeda27..3266409e 100644
      struct {
  	struct {
 diff --git a/src/WallpaperEngine/Render/Objects/CParticle.cpp b/src/WallpaperEngine/Render/Objects/CParticle.cpp
-index 444752aa..4abb1941 100644
+index 444752aa..1fb8de03 100644
 --- a/src/WallpaperEngine/Render/Objects/CParticle.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CParticle.cpp
 @@ -1,5 +1,7 @@
@@ -4050,7 +4537,25 @@ index 444752aa..4abb1941 100644
  #include "WallpaperEngine/Data/Model/Property.h"
  #include "WallpaperEngine/Logging/Log.h"
  #include "WallpaperEngine/Maths.h"
-@@ -25,6 +27,24 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
+@@ -17,6 +19,17 @@ using namespace WallpaperEngine::Render::Objects;
+ using namespace WallpaperEngine::Render::Utils;
+ using namespace WallpaperEngine::Data::Model;
+ 
++namespace {
++// sizes come from the wallpaper's file; the largest in the stock assets and 30 real scenes are 100000 and 2048
++constexpr int kMaxParticles = 250000;
++constexpr int kMaxRopeSegments = 200000;
++
++/** a count from a file as a number that is safe to turn into an int */
++float atMost (const float value, const int maximum) {
++    return value > 0.0f ? std::min (value, static_cast<float> (maximum)) : 0.0f;
++}
++} // namespace
++
+ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
+     CObject (scene, particle), CRenderable (scene, particle, *particle.material->material),
+     ScriptableObject (scene, particle), m_particle (particle) {
+@@ -25,7 +38,31 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
      this->registerProperty ("visible", *particle.visible->value);
      this->registerProperty ("parallaxDepth", *particle.parallaxDepth->value);
  
@@ -4073,12 +4578,38 @@ index 444752aa..4abb1941 100644
 +    }
 +
      this->detectTexture ();
++
++    // the pass cannot be built without one
++    if (this->getTexture () == nullptr) {
++	sLog.exception ("Particle system without a texture: ", particle.name);
++    }
++
      // Initialize random number generator with time-based seed
      std::random_device rd;
-@@ -57,6 +77,14 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
+     m_rng.seed (rd ());
+@@ -36,7 +73,7 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
+ 	if (renderer.name == "rope" || renderer.name == "ropetrail") {
+ 	    // Both rope and ropetrail use genericropeparticle shader
+ 	    m_useRopeRenderer = true;
+-	    m_ropeSubdivision = std::max (0, static_cast<int> (renderer.subdivision));
++	    m_ropeSubdivision = static_cast<int> (atMost (renderer.subdivision, kMaxRopeSegments));
+ 	    m_ropeUVScale = renderer.uvScale;
+ 	    m_ropeUVScrolling = renderer.uvScrolling;
+ 	    m_ropeUVSmoothing = renderer.uvSmoothing;
+@@ -44,7 +81,7 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
+ 	    if (renderer.name == "ropetrail") {
+ 		m_useTrailRenderer = true;
+ 		m_trailLength = renderer.length;
+-		m_ropeSegments = std::max (2, static_cast<int> (renderer.segments));
++		m_ropeSegments = std::max (2, static_cast<int> (atMost (renderer.segments, kMaxRopeSegments)));
+ 	    }
+ 	} else if (renderer.name == "spritetrail") {
+ 	    // spritetrail uses genericparticle with TRAILRENDERER combo
+@@ -57,7 +94,16 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
  
      // Apply count instance override to particle pool size
      float countMultiplier = particle.instanceOverride.count->value->getFloat ();
+-    uint32_t adjustedMaxCount = static_cast<uint32_t> (particle.maxCount * countMultiplier);
 +
 +    // a scripted count changes at runtime (often from 0 to 1), so size the pool for at least the full count and
 +    // let update () cap the live particles at the current value
@@ -4087,10 +4618,24 @@ index 444752aa..4abb1941 100644
 +	m_dynamicCount = true;
 +    }
 +
-     uint32_t adjustedMaxCount = static_cast<uint32_t> (particle.maxCount * countMultiplier);
++    const auto adjustedMaxCount
++	= static_cast<uint32_t> (atMost (static_cast<float> (particle.maxCount) * countMultiplier, kMaxParticles));
  
      // Use wallpaper's specified count, or default if maxCount is 0
-@@ -99,6 +127,86 @@ CParticle::~CParticle () {
+     m_maxParticles = (adjustedMaxCount > 0) ? adjustedMaxCount : DEFAULT_MAX_PARTICLES;
+@@ -67,8 +113,10 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
+     // Calculate buffer sizes based on renderer type
+     if (m_useRopeRenderer) {
+ 	// Rope: connects N particles with (N-1) segments, each subdivided into sub-segments
++	const int segments = std::max (1, static_cast<int> (m_maxParticles - 1));
++	m_ropeSubdivision = std::min (m_ropeSubdivision, std::max (1, kMaxRopeSegments / segments));
+ 	const int subdivision = std::max (1, m_ropeSubdivision);
+-	const int maxSubSegments = std::max (1, static_cast<int> (m_maxParticles - 1)) * subdivision;
++	const int maxSubSegments = segments * subdivision;
+ 	m_vertices.resize (maxSubSegments * 4 * ROPE_FLOATS_PER_VERTEX);
+ 	m_indices.resize (maxSubSegments * 6);
+     } else {
+@@ -99,6 +147,86 @@ CParticle::~CParticle () {
      m_indices.clear ();
  }
  
@@ -4177,7 +4722,7 @@ index 444752aa..4abb1941 100644
  void CParticle::setup () {
      if (m_initialized) {
  	return;
-@@ -110,10 +218,7 @@ void CParticle::setup () {
+@@ -110,10 +238,7 @@ void CParticle::setup () {
      m_lastScreenWidth = getScene ().getCamera ().getWidth ();
      m_lastScreenHeight = getScene ().getCamera ().getHeight ();
  
@@ -4189,7 +4734,7 @@ index 444752aa..4abb1941 100644
  
      // Load particle material constants
      if (m_particle.material && m_particle.material->material && !m_particle.material->material->passes.empty ()) {
-@@ -213,12 +318,12 @@ void CParticle::update (float dt) {
+@@ -213,12 +338,12 @@ void CParticle::update (float dt) {
      float screenWidth = static_cast<float> (getScene ().getWidth ());
      float screenHeight = static_cast<float> (getScene ().getHeight ());
  
@@ -4208,7 +4753,7 @@ index 444752aa..4abb1941 100644
  
  	// Update world-space control points that aren't mouse-linked
  	for (size_t i = 0; i < m_controlPoints.size (); i++) {
-@@ -255,8 +360,20 @@ void CParticle::update (float dt) {
+@@ -255,8 +380,20 @@ void CParticle::update (float dt) {
  	}
      }
  
@@ -4219,7 +4764,7 @@ index 444752aa..4abb1941 100644
 +    if (m_dynamicCount) {
 +	const uint32_t baseCount = m_particle.maxCount > 0 ? m_particle.maxCount : DEFAULT_MAX_PARTICLES;
 +	const float multiplier = std::max (0.0f, m_particle.instanceOverride.count->value->getFloat ());
-+	canEmit = m_particleCount < std::min (m_maxParticles, static_cast<uint32_t> (baseCount * multiplier));
++	canEmit = m_particleCount < std::min (m_maxParticles, static_cast<uint32_t> (atMost (static_cast<float> (baseCount) * multiplier, kMaxParticles)));
 +    }
 +
      for (auto& emitter : m_emitters) {
@@ -4230,7 +4775,7 @@ index 444752aa..4abb1941 100644
  	emitter (m_particles, m_particleCount, dt);
      }
  
-@@ -339,7 +456,13 @@ const glm::vec3& CParticle::getColor () const {
+@@ -339,7 +476,13 @@ const glm::vec3& CParticle::getColor () const {
  const glm::vec4& CParticle::getColor4 () const {
      static const glm::vec4 defaultColor (1.0f);
      if (m_particle.instanceOverride.color && m_particle.instanceOverride.color->value) {
@@ -4245,7 +4790,36 @@ index 444752aa..4abb1941 100644
      }
      return defaultColor;
  }
-@@ -1826,7 +1949,7 @@ void CParticle::setupParticleUniforms () {
+@@ -931,7 +1074,7 @@ CParticle::createMapSequenceAroundControlPointInitializer (const MapSequenceArou
+     return [this, controlPointValue, countValue, speedMinValue, speedMaxValue, sequenceIndex,
+ 	    speedOverride] (ParticleInstance& p) mutable {
+ 	int controlPoint = static_cast<int> (controlPointValue->getFloat ());
+-	int count = static_cast<int> (countValue->getFloat ());
++	const int count = std::max (1, static_cast<int> (atMost (countValue->getFloat (), kMaxParticles)));
+ 
+ 	// Calculate angle for this particle in the sequence (evenly distributed around circle)
+ 	float angle = (static_cast<float> (sequenceIndex) / static_cast<float> (count)) * glm::two_pi<float> ();
+@@ -1085,14 +1228,12 @@ OperatorFunc CParticle::createAngularMovementOperator (const AngularMovementOper
+ 	    p.angularVelocity *= dragFactor;
+ 
+ 	    // Wrap rotation to prevent floating-point precision issues
+-	    const float pi = glm::pi<float> ();
+-	    const float two_pi = glm::two_pi<float> ();
++	    // (in one step: taking off a turn at a time never ends once a turn is less than the float's precision)
+ 	    for (int j = 0; j < 3; j++) {
+-		while (p.rotation[j] > pi) {
+-		    p.rotation[j] -= two_pi;
+-		}
+-		while (p.rotation[j] < -pi) {
+-		    p.rotation[j] += two_pi;
++		if (!std::isfinite (p.rotation[j])) {
++		    p.rotation[j] = 0.0f;
++		} else if (std::abs (p.rotation[j]) > glm::pi<float> ()) {
++		    p.rotation[j] = std::remainder (p.rotation[j], glm::two_pi<float> ());
+ 		}
+ 	    }
+ 	}
+@@ -1826,7 +1967,7 @@ void CParticle::setupParticleUniforms () {
  }
  
  void CParticle::updateMatrices () {
@@ -4254,7 +4828,7 @@ index 444752aa..4abb1941 100644
      glm::vec3 angles = m_particle.angles->value->getVec3 ();
  
      m_modelMatrix = glm::mat4 (1.0f);
-@@ -1885,16 +2008,27 @@ void CParticle::updateParticleViewProjection () {
+@@ -1885,16 +2026,27 @@ void CParticle::updateParticleViewProjection () {
  	float width = getScene ().getCamera ().getWidth ();
  	float height = getScene ().getCamera ().getHeight ();
  	float aspect = width / height;
@@ -4289,7 +4863,7 @@ index 444752aa..4abb1941 100644
      } else {
  	// Orthographic projection from scene camera
  	m_viewProjectionMatrix = getScene ().getCamera ().getProjection () * getScene ().getCamera ().getLookAt ();
-@@ -2066,6 +2200,7 @@ void CParticle::renderSprites () {
+@@ -2066,6 +2218,7 @@ void CParticle::renderSprites () {
      // Update matrices and uniform data
      updateMatrices ();
  
@@ -4490,7 +5064,7 @@ index f9c835c2..0304e6d6 100644
      std::shared_ptr<const TextureProvider> m_texture = nullptr;
      const Material& m_material;
 diff --git a/src/WallpaperEngine/Render/Objects/CSound.cpp b/src/WallpaperEngine/Render/Objects/CSound.cpp
-index 53dd352e..95b1176a 100644
+index 53dd352e..121f75fc 100644
 --- a/src/WallpaperEngine/Render/Objects/CSound.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CSound.cpp
 @@ -1,18 +1,35 @@
@@ -4530,7 +5104,7 @@ index 53dd352e..95b1176a 100644
      // free all the sound buffers and streams
      for (const auto& stream : this->m_audioStreams) {
  	this->getScene ().getAudioContext ().removeStream (stream.first);
-@@ -23,15 +40,153 @@ CSound::~CSound () {
+@@ -23,15 +40,170 @@ CSound::~CSound () {
  }
  
  void CSound::load () {
@@ -4541,6 +5115,7 @@ index 53dd352e..95b1176a 100644
 +     * Before this a playlist picked one track and repeated it forever.
 +     */
 +    const bool playlist = this->m_sound.sounds.size () > 1;
++    const bool loop = this->m_sound.playbackmode.has_value () && this->m_sound.playbackmode == "loop";
 +
      for (const auto& cur : this->m_sound.sounds) {
  	auto stream
@@ -4548,10 +5123,9 @@ index 53dd352e..95b1176a 100644
 +	    = new Audio::AudioStream (this->getScene ().getAudioContext (), this->getAssetLocator ().stream (cur));
  
 -	stream->setRepeat (this->m_sound.playbackmode.has_value () && this->m_sound.playbackmode == "loop");
-+	stream->setRepeat (
-+	    playlist || (this->m_sound.playbackmode.has_value () && this->m_sound.playbackmode == "loop")
-+	);
-+	stream->setHoldAtEnd (playlist);
++	stream->setRepeat (playlist || loop);
++	// a sound that plays once waits at its start as well, so a script can play it again
++	stream->setHoldAtEnd (playlist || !loop);
 +	stream->setPaused (true);
  
  	// add the stream to the context so it can be played
@@ -4561,7 +5135,7 @@ index 53dd352e..95b1176a 100644
 +
 +    if (playlist) {
 +	this->shuffleOrder ();
-+    }
+     }
 +
 +    this->m_playing = !this->m_sound.startsilent;
 +
@@ -4586,7 +5160,7 @@ index 53dd352e..95b1176a 100644
 +    // don't play the same track twice in a row across a reshuffle
 +    if (this->m_order.size () > 1 && this->m_order.front () == last) {
 +	std::swap (this->m_order.front (), this->m_order.back ());
-     }
++    }
 +
 +    this->m_orderPosition = 0;
 +}
@@ -4605,14 +5179,30 @@ index 53dd352e..95b1176a 100644
  
  void CSound::render () { }
 +
-+void CSound::tick () {
++bool CSound::tick () {
 +    auto* stream = this->currentStream ();
 +
 +    if (!this->m_playing || stream == nullptr) {
-+	return;
++	return false;
 +    }
 +
 +    const bool playlist = this->m_tracks.size () > 1;
++    const bool loop = this->m_sound.playbackmode.has_value () && this->m_sound.playbackmode == "loop";
++
++    /**
++     * Music players (Persona 5, Sonic) ask isPlaying () every frame and start the next song when it says no. It kept
++     * saying yes after the end of the song, so nothing followed.
++     */
++    if (!playlist && !loop) {
++	if (!stream->hasFinished ()) {
++	    return false;
++	}
++
++	this->m_playing = false;
++	stream->setPaused (true);
++	stream->rearm ();
++	return true;
++    }
 +
 +    if (!playlist) {
 +	/**
@@ -4626,17 +5216,17 @@ index 53dd352e..95b1176a 100644
 +	}
 +
 +	if (!reroll || !stream->hasFinished ()) {
-+	    return;
++	    return false;
 +	}
 +
 +	// rewound and ready; the script decides what plays next (it may pick this track again)
 +	stream->rearm ();
 +	this->getScene ().getScriptEngine ().reapplyRandomProperties ();
-+	return;
++	return false;
 +    }
 +
 +    if (!stream->hasFinished ()) {
-+	return;
++	return false;
 +    }
 +
 +    // the track is rewound; keep it ready for its next turn and move on
@@ -4646,7 +5236,7 @@ index 53dd352e..95b1176a 100644
 +    if (this->m_sound.playbackmode.has_value () && this->m_sound.playbackmode == "single"
 +	&& this->m_orderPosition + 1 >= this->m_order.size ()) {
 +	this->m_playing = false;
-+	return;
++	return true;
 +    }
 +
 +    if (++this->m_orderPosition >= this->m_order.size ()) {
@@ -4654,6 +5244,7 @@ index 53dd352e..95b1176a 100644
 +    }
 +
 +    this->currentStream ()->setPaused (false);
++    return false;
 +}
 +
 +void CSound::play () {
@@ -4687,7 +5278,7 @@ index 53dd352e..95b1176a 100644
 +    }
 +}
 diff --git a/src/WallpaperEngine/Render/Objects/CSound.h b/src/WallpaperEngine/Render/Objects/CSound.h
-index b056412b..25590ff3 100644
+index b056412b..01e09e4c 100644
 --- a/src/WallpaperEngine/Render/Objects/CSound.h
 +++ b/src/WallpaperEngine/Render/Objects/CSound.h
 @@ -3,6 +3,9 @@
@@ -4700,7 +5291,7 @@ index b056412b..25590ff3 100644
  using namespace WallpaperEngine;
  
  namespace WallpaperEngine::Render::Wallpapers {
-@@ -18,12 +21,41 @@ public:
+@@ -18,12 +21,42 @@ public:
      ~CSound () override;
  
      void render () override;
@@ -4708,7 +5299,8 @@ index b056412b..25590ff3 100644
 +     * Playlist / random-track bookkeeping, once per frame. Called by the scene for every sound, not from render ():
 +     * sounds can sit in hidden groups and must keep advancing while invisible.
 +     */
-+    void tick ();
++    /** @return True when a sound that plays once just ended: scripts that asked isPlaying () now get another answer */
++    bool tick ();
 +
 +    /** Scene-script control, as SoundLayer.play() / stop() / pause() / isPlaying() */
 +    void play ();
@@ -4743,7 +5335,7 @@ index b056412b..25590ff3 100644
      const Sound& m_sound;
  };
 diff --git a/src/WallpaperEngine/Render/Objects/CText.cpp b/src/WallpaperEngine/Render/Objects/CText.cpp
-index 8368634f..a680f55b 100644
+index 8368634f..5edabc65 100644
 --- a/src/WallpaperEngine/Render/Objects/CText.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CText.cpp
 @@ -1,5 +1,7 @@
@@ -4780,7 +5372,7 @@ index 8368634f..a680f55b 100644
  
      m_valid = m_texture != 0 && m_program != 0 && m_vao != 0;
  }
-@@ -201,15 +207,66 @@ bool CText::loadSystemFont () {
+@@ -201,15 +207,68 @@ bool CText::loadSystemFont () {
      return true;
  }
  
@@ -4851,11 +5443,13 @@ index 8368634f..a680f55b 100644
 +    const glm::vec3 scale = this->resolveWorldTransform ().scale;
 +    const float avgScale = (std::abs (scale.x) + std::abs (scale.y)) * 0.5f;
 +    const float rasterScale = std::clamp (avgScale, 0.25f, 4.0f);
-+    return std::max<unsigned int> (1u, static_cast<unsigned int> (std::lround (fontPixelSize () * rasterScale)));
++    // only how finely it is drawn: the size on screen comes from fontPixelSize ()
++    const float pixels = fontPixelSize () * rasterScale;
++    return pixels >= 1.0f ? static_cast<unsigned int> (std::lround (std::min (pixels, 4096.0f))) : 1u;
  }
  
  void CText::initScriptLayer () {
-@@ -228,55 +285,169 @@ void CText::initScriptLayer () {
+@@ -228,55 +287,202 @@ void CText::initScriptLayer () {
      }
  }
  
@@ -4905,7 +5499,9 @@ index 8368634f..a680f55b 100644
 +    // block per horizontalalign, using the font's line metrics so the block height does not depend on which
 +    // glyphs are in it. Safe to call repeatedly: GL handles are reused.
      FT_GlyphSlot slot = m_ftFace->glyph;
-+    auto lines = splitLines (text);
++    // the longest text in 30 real scenes has 864 characters; laying out hundreds of thousands takes minutes
++    constexpr size_t maximumLength = 32768;
++    auto lines = splitLines (text.size () > maximumLength ? text.substr (0, maximumLength) : text);
 +
 +    // limitwidth: greedy word wrap at maxwidth (text pixels; the bitmap is rasterized at m_lastPixelSize per em),
 +    // a word longer than a whole line is broken between characters. limitrows: keep the first maxrows lines.
@@ -4943,10 +5539,7 @@ index 8368634f..a680f55b 100644
 +		    wordWidth = 0.0f;
 +		    for (const char32_t c : word) wordWidth += advance (c);
 +		}
- 
--    int penX = 0;
--    int maxAscent = 0;
--    int maxDescent = 0;
++
 +		if (wordWidth > maxPixels) {
 +		    for (const char32_t c : word) {
 +			const float w = advance (c);
@@ -4962,7 +5555,10 @@ index 8368634f..a680f55b 100644
 +		    current += word;
 +		    width += wordWidth;
 +		}
-+
+ 
+-    int penX = 0;
+-    int maxAscent = 0;
+-    int maxDescent = 0;
 +		i = end;
 +	    }
  
@@ -4976,46 +5572,48 @@ index 8368634f..a680f55b 100644
 -	maxDescent = std::max (maxDescent, static_cast<int> (slot->bitmap.rows) - slot->bitmap_top);
 +
 +	lines = std::move (wrapped);
++    }
++
++    if (m_text.limitRows && m_text.maxRows > 0 && lines.size () > static_cast<size_t> (m_text.maxRows)) {
++	lines.resize (static_cast<size_t> (m_text.maxRows));
      }
  
 -    const int width = std::max (1, penX);
 -    const int height = std::max (1, maxAscent + maxDescent);
 -    std::vector<uint8_t> pixels (static_cast<size_t> (width) * height, 0);
-+    if (m_text.limitRows && m_text.maxRows > 0 && lines.size () > static_cast<size_t> (m_text.maxRows)) {
-+	lines.resize (static_cast<size_t> (m_text.maxRows));
-+    }
-+
 +    const int ascender = static_cast<int> (m_ftFace->size->metrics.ascender >> 6);
 +    const int descender = static_cast<int> (-(m_ftFace->size->metrics.descender >> 6));
 +    const int lineHeight = std::max (1, static_cast<int> (m_ftFace->size->metrics.height >> 6));
- 
--    penX = 0;
--    for (unsigned char c : text) {
--	if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
--	    continue;
-+    std::vector<int> lineWidths;
-+    int blockWidth = 1;
++
++    // the texture can't be larger than this, what sticks out is cut off. A font can claim any glyph width
++    GLint maximumSide = 0;
++    glGetIntegerv (GL_MAX_TEXTURE_SIZE, &maximumSide);
++    constexpr int64_t maximumArea = 64 * 1024 * 1024;
++    std::vector<int64_t> lineWidths;
++    int64_t widest = 1;
 +
 +    for (const auto& line : lines) {
-+	int width = 0;
++	int64_t width = 0;
 +	for (const char32_t c : line) {
 +	    if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_DEFAULT) == 0) {
 +		width += static_cast<int> (slot->advance.x >> 6);
 +	    }
- 	}
++	}
 +	lineWidths.push_back (width);
-+	blockWidth = std::max (blockWidth, width);
++	widest = std::max (widest, width);
 +    }
 +
-+    const int blockHeight
-+	= std::max (1, static_cast<int> (lines.size () - 1) * lineHeight + ascender + descender);
++    const int blockWidth = static_cast<int> (std::min<int64_t> (widest, maximumSide));
++    const int blockHeight = static_cast<int> (std::clamp<int64_t> (
++	static_cast<int64_t> (lines.size () - 1) * lineHeight + ascender + descender, 1,
++	std::min<int64_t> (maximumSide, std::max<int64_t> (1, maximumArea / blockWidth))
++    ));
++    // glyphs drawn on top of each other do not make the block larger, but do take time
++    int64_t drawBudget = maximumArea * 8;
 +    std::vector<uint8_t> pixels (static_cast<size_t> (blockWidth) * blockHeight, 0);
- 
--	const auto& bmp = slot->bitmap;
--	const int originX = penX + slot->bitmap_left;
--	const int originY = maxAscent - slot->bitmap_top;
++
 +    for (size_t l = 0; l < lines.size (); l++) {
-+	int penX = 0;
++	int64_t penX = 0;
 +
 +	if (m_text.alignment == "right") {
 +	    penX = blockWidth - lineWidths[l];
@@ -5023,12 +5621,36 @@ index 8368634f..a680f55b 100644
 +	    penX = (blockWidth - lineWidths[l]) / 2;
 +	}
 +
-+	const int baseline = ascender + static_cast<int> (l) * lineHeight;
-+
++	const int64_t baseline = ascender + static_cast<int64_t> (l) * lineHeight;
+ 
+-    penX = 0;
+-    for (unsigned char c : text) {
+-	if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
+-	    continue;
++	if (baseline - 2 * static_cast<int64_t> (std::max (ascender, lineHeight)) > blockHeight) {
++	    break;
+ 	}
+ 
+-	const auto& bmp = slot->bitmap;
+-	const int originX = penX + slot->bitmap_left;
+-	const int originY = maxAscent - slot->bitmap_top;
 +	for (const char32_t c : lines[l]) {
-+	    if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
++	    if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_DEFAULT) != 0) {
 +		continue;
 +	    }
++
++	    const int64_t glyphX = penX;
++	    const int64_t advance = slot->advance.x >> 6;
++	    penX += advance;
++
++	    // well outside a block that was cut off
++	    if (glyphX + 2 * advance < 0 || glyphX - 2 * advance > blockWidth || drawBudget <= 0
++		|| FT_Render_Glyph (slot, FT_RENDER_MODE_NORMAL) != 0) {
++		continue;
++	    }
++
++	    const auto& bmp = slot->bitmap;
++	    const bool mono = bmp.pixel_mode == FT_PIXEL_MODE_MONO;
  
 -	for (unsigned int row = 0; row < bmp.rows; ++row) {
 -	    for (unsigned int col = 0; col < bmp.width; ++col) {
@@ -5036,31 +5658,36 @@ index 8368634f..a680f55b 100644
 -		const int dstY = originY + static_cast<int> (row);
 -		if (dstX < 0 || dstX >= width || dstY < 0 || dstY >= height) {
 -		    continue;
-+	    const auto& bmp = slot->bitmap;
-+	    const int originX = penX + slot->bitmap_left;
-+	    const int originY = baseline - slot->bitmap_top;
++	    // a font can carry ready-made bitmaps with 1 bit, 2 bits or 4 bytes per pixel
++	    if ((!mono && bmp.pixel_mode != FT_PIXEL_MODE_GRAY) || bmp.pitch < 0) {
++		continue;
++	    }
++
++	    drawBudget -= static_cast<int64_t> (bmp.rows) * bmp.width;
++	    const int64_t originX = glyphX + slot->bitmap_left;
++	    const int64_t originY = baseline - slot->bitmap_top;
 +
 +	    for (unsigned int row = 0; row < bmp.rows; ++row) {
 +		for (unsigned int col = 0; col < bmp.width; ++col) {
-+		    const int dstX = originX + static_cast<int> (col);
-+		    const int dstY = originY + static_cast<int> (row);
++		    const int64_t dstX = originX + col;
++		    const int64_t dstY = originY + row;
 +		    if (dstX < 0 || dstX >= blockWidth || dstY < 0 || dstY >= blockHeight) {
 +			continue;
 +		    }
 +		    auto& dst = pixels[static_cast<size_t> (dstY) * blockWidth + dstX];
-+		    dst = std::max (dst, bmp.buffer[row * bmp.pitch + col]);
++		    const uint8_t* source = bmp.buffer + static_cast<size_t> (row) * bmp.pitch;
++		    const uint8_t value = !mono ? source[col] : (source[col / 8] >> (7 - col % 8)) & 1 ? 255 : 0;
++		    dst = std::max (dst, value);
  		}
 -		pixels[static_cast<size_t> (dstY) * width + dstX] = bmp.buffer[row * bmp.pitch + col];
  	    }
--	}
- 
+ 	}
+-
 -	penX += slot->advance.x >> 6;
-+	    penX += static_cast<int> (slot->advance.x >> 6);
-+	}
      }
  
      const bool firstUpload = (m_texture == 0);
-@@ -285,7 +456,7 @@ void CText::rebuildTextureFrom (const std::string& text) {
+@@ -285,7 +491,7 @@ void CText::rebuildTextureFrom (const std::string& text) {
      }
      glBindTexture (GL_TEXTURE_2D, m_texture);
      glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
@@ -5069,7 +5696,7 @@ index 8368634f..a680f55b 100644
      if (firstUpload) {
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-@@ -293,8 +464,11 @@ void CText::rebuildTextureFrom (const std::string& text) {
+@@ -293,8 +499,11 @@ void CText::rebuildTextureFrom (const std::string& text) {
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
      }
  
@@ -5083,7 +5710,7 @@ index 8368634f..a680f55b 100644
      m_lastRenderedText = text;
  
      uploadQuadVertices ();
-@@ -337,18 +511,30 @@ void CText::buildShader () {
+@@ -337,18 +546,30 @@ void CText::buildShader () {
  }
  
  void CText::uploadQuadVertices () {
@@ -5125,7 +5752,7 @@ index 8368634f..a680f55b 100644
      };
  
      const bool firstUpload = (m_vao == 0);
-@@ -382,16 +568,8 @@ void CText::render () {
+@@ -382,16 +603,8 @@ void CText::render () {
      std::string str = "Text " + this->getObject ().name + " (" + std::to_string (this->getObject ().id) + ")";
      glPushDebugGroup (GL_DEBUG_SOURCE_APPLICATION, 0, -1, str.c_str ());
  #endif /* DEBUG */
@@ -5144,7 +5771,7 @@ index 8368634f..a680f55b 100644
  
      const unsigned int pixelSize = computeEffectivePixelSize ();
      if (pixelSize != m_lastPixelSize) {
-@@ -402,36 +580,60 @@ void CText::render () {
+@@ -402,36 +615,60 @@ void CText::render () {
  	rebuildTextureFrom (renderedText);
      }
  
@@ -5374,10 +6001,10 @@ index e93c2937..97d514e5 100644
      this->addUniform ("g_TexelSize", glm::vec2 (1.0 / scene.getWidth (), 1.0 / scene.getHeight ()));
 diff --git a/src/WallpaperEngine/Render/Objects/Puppet.cpp b/src/WallpaperEngine/Render/Objects/Puppet.cpp
 new file mode 100644
-index 00000000..d23a28be
+index 00000000..0ef9af7f
 --- /dev/null
 +++ b/src/WallpaperEngine/Render/Objects/Puppet.cpp
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,506 @@
 +#include "Puppet.h"
 +
 +#include <algorithm>
@@ -5430,15 +6057,22 @@ index 00000000..d23a28be
 +	    && std::memcmp (this->m_data.data () + this->m_offset, magic, length) == 0;
 +    }
 +
-+    [[nodiscard]] size_t offset () const { return this->m_offset; }
++    /** to the end of a block; one that ends before it starts would be read over and over */
++    void seekEnd (size_t end) {
++	if (end < this->m_offset) {
++	    throw std::runtime_error ("block ends before it starts");
++	}
++	this->seek (end);
++    }
 +
-+private:
++    /** throws when the file has fewer bytes left; also asked before making room for that many */
 +    void need (size_t bytes) const {
-+	if (this->m_offset + bytes > this->m_data.size ()) {
++	if (bytes > this->m_data.size () - this->m_offset) {
 +	    throw std::runtime_error ("unexpected end of file");
 +	}
 +    }
 +
++private:
 +    const std::vector<char>& m_data;
 +    size_t m_offset = 0;
 +};
@@ -5563,6 +6197,7 @@ index 00000000..d23a28be
 +		throw std::runtime_error ("vertex block size does not match the vertex flags");
 +	    }
 +	    const size_t vertexCount = vertexBytes / stride;
++	    reader.need (vertexBytes);
 +	    std::vector<Vertex> vertices (vertexCount);
 +
 +	    for (auto& vertex : vertices) {
@@ -5592,6 +6227,7 @@ index 00000000..d23a28be
 +	    if (indexBytes % (indexSize * 3) != 0) {
 +		throw std::runtime_error ("index block size is not whole triangles");
 +	    }
++	    reader.need (indexBytes);
 +	    std::vector<uint32_t> indices (indexBytes / indexSize);
 +	    for (auto& index : indices) {
 +		index = wide ? reader.next<uint32_t> () : reader.next<uint16_t> ();
@@ -5637,7 +6273,7 @@ index 00000000..d23a28be
 +		}
 +		(void) version;
 +		puppet->bones = std::move (bones);
-+		reader.seek (end);
++		reader.seekEnd (end);
 +	    } else if (reader.peek ("MDLA")) {
 +		const int version = tagVersion (reader.string ());
 +		const auto end = reader.next<uint32_t> ();
@@ -5667,6 +6303,7 @@ index 00000000..d23a28be
 +		    for (auto& track : animation.tracks) {
 +			reader.skip (4);
 +			const auto bytes = reader.next<uint32_t> ();
++			reader.need (bytes);
 +			track.resize (bytes / 36);
 +			for (auto& frame : track) {
 +			    frame.position = { reader.next<float> (), reader.next<float> (), reader.next<float> () };
@@ -5688,6 +6325,7 @@ index 00000000..d23a28be
 +			for (uint32_t curve = 0; curve < curves; curve++) {
 +			    reader.skip (1);
 +			    const auto bytes = reader.next<uint32_t> ();
++			    reader.need (bytes);
 +			    std::vector<float> values (bytes / 4);
 +			    for (auto& value : values) {
 +				value = reader.next<float> ();
@@ -5702,15 +6340,12 @@ index 00000000..d23a28be
 +
 +		    puppet->animations.emplace (animation.id, std::move (animation));
 +		}
-+		reader.seek (end);
++		reader.seekEnd (end);
 +	    } else if (reader.peek ("MDAT")) {
 +		// attachment points: not used, but the animations come after them
 +		(void) reader.string ();
 +		const auto end = reader.next<uint32_t> ();
-+		if (end < reader.offset ()) {
-+		    throw std::runtime_error ("attachment block ends before it starts");
-+		}
-+		reader.seek (end);
++		reader.seekEnd (end);
 +	    } else {
 +		// MDMP/MDLE: not needed for playback yet
 +		break;
@@ -6505,10 +7140,10 @@ index 56e2a836..2dd506dc 100644
       * @return The vertex shader unit
       */
 diff --git a/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp b/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
-index fcc03fcd..2e0dbd28 100644
+index fcc03fcd..ba51f326 100644
 --- a/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
 +++ b/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
-@@ -1,11 +1,15 @@
+@@ -1,11 +1,16 @@
  #include "ShaderUnit.h"
  
  #include "WallpaperEngine/Logging/Log.h"
@@ -6516,6 +7151,7 @@ index fcc03fcd..2e0dbd28 100644
 +#include <cstdlib>
  #include <exception>
 +#include <initializer_list>
++#include <optional>
  #include <regex>
  #include <stack>
  #include <string>
@@ -6524,7 +7160,7 @@ index fcc03fcd..2e0dbd28 100644
  
  #include "GLSLContext.h"
  #include "WallpaperEngine/Assets/AssetLoadException.h"
-@@ -133,6 +137,64 @@ void ShaderUnit::preprocessVariables () {
+@@ -133,14 +138,103 @@ void ShaderUnit::preprocessVariables () {
      }
  }
  
@@ -6586,10 +7222,53 @@ index fcc03fcd..2e0dbd28 100644
 +}
 +} // namespace
 +
++namespace {
++/** @return The name in the quotes of an #include; nothing when the quotes are not on its line */
++std::optional<std::string> includedFile (const std::string& source, const size_t start) {
++    const size_t lineEnd = std::min (source.find ('\n', start), source.size ());
++    const size_t quoteStart = source.find ('"', start);
++    const size_t quoteEnd = quoteStart < lineEnd ? source.find ('"', quoteStart + 1) : std::string::npos;
++
++    if (quoteEnd >= lineEnd) {
++	return std::nullopt;
++    }
++
++    return source.substr (quoteStart + 1, quoteEnd - quoteStart - 1);
++}
++} // namespace
++
  void ShaderUnit::preprocessIncludes () {
++    // a file that includes itself would go on forever; the stock shaders need fewer than ten
++    constexpr int maximumIncludes = 500;
++    constexpr size_t maximumSize = 16 * 1024 * 1024;
++    int includes = 0;
++    const auto countInclude = [&] {
++	if (++includes > maximumIncludes || this->m_includes.size () > maximumSize) {
++	    sLog.exception ("Too many includes in shader ", this->m_file);
++	}
++    };
++
      size_t start = 0, end = 0;
      // prepare the include content
-@@ -161,6 +223,13 @@ void ShaderUnit::preprocessIncludes () {
+     while ((start = this->m_preprocessed.find ("#include", end)) != std::string::npos) {
+-	// TODO: CHECK FOR ERRORS HERE, MALFORMED INCLUDES WILL NOT BE PROPERLY HANDLED
+-	const size_t quoteStart = this->m_preprocessed.find_first_of ('"', start) + 1;
+-	const size_t quoteEnd = this->m_preprocessed.find_first_of ('"', quoteStart);
+-	const std::string filename = this->m_preprocessed.substr (quoteStart, quoteEnd - quoteStart);
++	countInclude ();
++	const auto included = includedFile (this->m_preprocessed, start);
++
++	if (!included.has_value ()) {
++	    this->m_preprocessed.replace (start, 2, "//");
++	    end = start;
++	    continue;
++	}
++
++	const std::string& filename = *included;
+ 
+ 	// some includes might not be present
+ 	// and that should not be treated as an error mainly because these could come from
+@@ -161,6 +255,13 @@ void ShaderUnit::preprocessIncludes () {
  	    content += " but was not found\n";
  	}
  
@@ -6603,7 +7282,28 @@ index fcc03fcd..2e0dbd28 100644
  	// replace the first two letters with a comment so the filelength doesn't change
  	this->m_preprocessed = this->m_preprocessed.replace (start, 2, "//");
  
-@@ -376,38 +445,236 @@ std::string ShaderUnit::generateLightingV1 () const {
+@@ -176,10 +277,16 @@ void ShaderUnit::preprocessIncludes () {
+     // then apply includes in-place
+     while ((start = this->m_includes.find ("#include", end)) != std::string::npos) {
+ 	const size_t lineEnd = this->m_includes.find_first_of ('\n', start);
+-	// TODO: CHECK FOR ERRORS HERE, MALFORMED INCLUDES WILL NOT BE PROPERLY HANDLED
+-	const size_t quoteStart = this->m_includes.find_first_of ('"', start) + 1;
+-	const size_t quoteEnd = this->m_includes.find_first_of ('"', quoteStart);
+-	const std::string filename = this->m_includes.substr (quoteStart, quoteEnd - quoteStart);
++	countInclude ();
++	const auto included = includedFile (this->m_includes, start);
++
++	if (!included.has_value ()) {
++	    this->m_includes.replace (start, 2, "//");
++	    end = start;
++	    continue;
++	}
++
++	const std::string& filename = *included;
+ 
+ 	// some includes might not be present
+ 	// and that should not be treated as an error mainly because these could come from
+@@ -376,38 +483,236 @@ std::string ShaderUnit::generateLightingV1 () const {
  	   "// end of generated module LightingV1\n";
  }
  
@@ -6862,7 +7562,7 @@ index fcc03fcd..2e0dbd28 100644
  	}
      }
  
-@@ -419,20 +686,21 @@ std::string ShaderUnit::applyFragmentTexCoordCompatibility (std::string source)
+@@ -419,20 +724,21 @@ std::string ShaderUnit::applyFragmentTexCoordCompatibility (std::string source)
  	return source;
      }
  
@@ -6894,7 +7594,52 @@ index fcc03fcd..2e0dbd28 100644
  	sLog.out ("Applied fragment TexCoord vec2 compatibility in ", this->m_file);
      }
  
-@@ -714,12 +982,21 @@ const std::string& ShaderUnit::compile () {
+@@ -443,7 +749,7 @@ void ShaderUnit::parseComboConfiguration (const std::string& content, const int
+     // TODO: SUPPORT REQUIRES SO WE PROPERLY FOLLOW THE REQUIRED CHAIN
+     JSON data;
+     try {
+-	data = JSON::parse (content);
++	data = WallpaperEngine::Data::JSON::parseUntrusted (content);
+     } catch (const std::exception& e) {
+ 	sLog.error ("Cannot parse combo metadata in shader ", this->m_file, ": ", e.what ());
+ 	return;
+@@ -484,13 +790,13 @@ void ShaderUnit::parseParameterConfiguration (
+ ) {
+     JSON data;
+     try {
+-	data = JSON::parse (content);
++	data = WallpaperEngine::Data::JSON::parseUntrusted (content);
+     } catch (const std::exception& e) {
+ 	sLog.error ("Cannot parse parameter metadata for ", name, " in shader ", this->m_file, ": ", e.what ());
+ 	return;
+     }
+     const auto material = data.optional ("material");
+-    const auto defvalue = data.optional ("default");
++    auto defvalue = data.optional ("default");
+     // auto range = data.find ("range");
+     const auto combo = data.find ("combo");
+ 
+@@ -507,6 +813,19 @@ void ShaderUnit::parseParameterConfiguration (
+ 	}
+     }
+ 
++    // the material sets it and the shader names no default
++    if (!defvalue.has_value ()) {
++	if (type == "vec4") {
++	    defvalue = JSON ("0 0 0 0");
++	} else if (type == "vec3") {
++	    defvalue = JSON ("0 0 0");
++	} else if (type == "vec2") {
++	    defvalue = JSON ("0 0");
++	} else if (type == "float" || type == "int") {
++	    defvalue = JSON (0);
++	}
++    }
++
+     Variables::ShaderVariable* parameter = nullptr;
+ 
+     if (type == "vec4") {
+@@ -714,12 +1033,21 @@ const std::string& ShaderUnit::compile () {
      }
  
      // this should be the rest of the shader
@@ -7069,12 +7814,14 @@ index 0485a03c..2f42197c 100644
      /** The callback to de-register media events */
      std::function<void ()> m_mediaCallback;
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
-index ab63d78e..668de43a 100644
+index ab63d78e..d2c36602 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
-@@ -11,7 +11,13 @@
+@@ -10,8 +10,15 @@
+ 
  #include "WallpaperEngine/Data/Model/Wallpaper.h"
  #include "WallpaperEngine/Data/Parsers/ObjectParser.h"
++#include "WallpaperEngine/Data/Utils/ScopeGuard.h"
  
 +#include <algorithm>
 +#include <array>
@@ -7086,7 +7833,117 @@ index ab63d78e..668de43a 100644
  
  extern float g_Time;
  extern float g_TimeLast;
-@@ -283,6 +289,13 @@ void CScene::addObjectToRenderOrder (const Object& object) {
+@@ -162,7 +169,9 @@ CScene::CScene (
+ 	this->m_bloomObjectData = ObjectParser::parse (bloom, scene->project);
+ 	this->m_bloomObject = this->createObject (*this->m_bloomObjectData);
+ 
+-	this->m_objectsByRenderOrder.push_back (this->m_bloomObject);
++	if (this->m_bloomObject != nullptr) {
++	    this->m_objectsByRenderOrder.push_back (this->m_bloomObject);
++	}
+     }
+ }
+ 
+@@ -186,6 +195,13 @@ Render::CObject* CScene::createObject (const Object& object) {
+ 	return current->second;
+     }
+ 
++    if (this->m_objectDepth >= kMaxObjectDepth || !this->m_createdObjects.insert (&object).second) {
++	return nullptr;
++    }
++
++    this->m_objectDepth++;
++    const Data::Utils::ScopeGuard depth ([this] { this->m_objectDepth--; });
++
+     // check dependencies too!
+     for (const auto& cur : object.dependencies) {
+ 	// self-dependency is a possibility...
+@@ -210,10 +226,10 @@ Render::CObject* CScene::createObject (const Object& object) {
+ 	});
+ 
+ 	if (dep == this->getScene ().objects.end ()) {
+-	    sLog.exception ("Cannot find parent ", parentId, " for object ", object.id);
++	    sLog.error ("Cannot find parent ", parentId, " for object ", object.id);
++	} else {
++	    this->createObject (**dep);
+ 	}
+-
+-	this->createObject (**dep);
+     }
+ 
+     renderObject = this->dispatchObjectType (object);
+@@ -228,32 +244,33 @@ Render::CObject* CScene::createObject (const Object& object) {
+ Render::CObject* CScene::dispatchObjectType (const Object& object) {
+     Render::CObject* renderObject = nullptr;
+ 
+-    if (object.is<Image> ()) {
+-	renderObject = new Objects::CImage (*this, *object.as<Image> ());
+-    } else if (object.is<Sound> ()) {
+-	renderObject = new Objects::CSound (*this, *object.as<Sound> ());
+-    } else if (object.is<Text> ()) {
+-	renderObject = new Objects::CText (*this, *object.as<Text> ());
+-    } else if (object.is<Particle> ()) {
+-	const auto& particleData = *object.as<Particle> ();
+-
+-	if (this->getContext ().getApp ().getContext ().settings.general.disableParticles == true) {
+-	    sLog.debug ("Ignoring particle system (disabled in settings): ", particleData.name);
+-	    return nullptr;
+-	}
++    // one layer that cannot be built is left out, the rest of the scene goes on
++    try {
++	if (object.is<Image> ()) {
++	    renderObject = new Objects::CImage (*this, *object.as<Image> ());
++	} else if (object.is<Sound> ()) {
++	    renderObject = new Objects::CSound (*this, *object.as<Sound> ());
++	} else if (object.is<Text> ()) {
++	    renderObject = new Objects::CText (*this, *object.as<Text> ());
++	} else if (object.is<Particle> ()) {
++	    const auto& particleData = *object.as<Particle> ();
++
++	    if (this->getContext ().getApp ().getContext ().settings.general.disableParticles == true) {
++		sLog.debug ("Ignoring particle system (disabled in settings): ", particleData.name);
++		return nullptr;
++	    }
+ 
+-	if (particleData.material == nullptr || particleData.material->material == nullptr) {
+-	    sLog.error ("Ignoring particle system without a material: ", particleData.name);
+-	    return nullptr;
+-	}
++	    if (particleData.material == nullptr || particleData.material->material == nullptr) {
++		sLog.error ("Ignoring particle system without a material: ", particleData.name);
++		return nullptr;
++	    }
+ 
+-	renderObject = new Objects::CParticle (*this, particleData);
+-    } else {
+-	sLog.error ("Unknown object type, creating placeholder, empty object: ", object.id);
+-	renderObject = new CObject (*this, object);
+-    }
++	    renderObject = new Objects::CParticle (*this, particleData);
++	} else {
++	    sLog.error ("Unknown object type, creating placeholder, empty object: ", object.id);
++	    renderObject = new CObject (*this, object);
++	}
+ 
+-    try {
+ 	renderObject->setup ();
+     } catch (const std::exception& e) {
+ 	sLog.error ("Failed to setup object ", object.id, ": ", e.what ());
+@@ -272,6 +289,13 @@ void CScene::addObjectToRenderOrder (const Object& object) {
+ 	return;
+     }
+ 
++    if (this->m_objectDepth >= kMaxObjectDepth || !this->m_orderedObjects.insert (&object).second) {
++	return;
++    }
++
++    this->m_objectDepth++;
++    const Data::Utils::ScopeGuard depth ([this] { this->m_objectDepth--; });
++
+     // take into account any dependency first
+     for (const auto& dep : object.dependencies) {
+ 	// self-dependency is possible
+@@ -283,6 +307,13 @@ void CScene::addObjectToRenderOrder (const Object& object) {
  	auto depIt = std::ranges::find_if (this->getScene ().objects, [&dep] (const auto& o) { return o->id == dep; });
  
  	if (depIt != this->getScene ().objects.end ()) {
@@ -7100,7 +7957,7 @@ index ab63d78e..668de43a 100644
  	    this->addObjectToRenderOrder (**depIt);
  	} else {
  	    sLog.error ("Cannot find dependency ", dep, " for object ", object.id);
-@@ -318,11 +331,19 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
+@@ -318,11 +349,19 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
  	const glm::vec2 centeredMouse = this->m_mousePosition - glm::vec2 (0.5f, 0.5f);
  	this->m_parallaxDisplacement
  	    = glm::mix (this->m_parallaxDisplacement, (centeredMouse * amount) * influence, delay);
@@ -7120,7 +7977,7 @@ index ab63d78e..668de43a 100644
      // update main textures for images
      for (const auto& cur : this->m_objectsByRenderOrder) {
  	if (!cur->is<Objects::CImage> ()) {
-@@ -361,11 +382,22 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
+@@ -361,11 +400,33 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
  	if (std::ranges::find (debug.skipObjects, cur->getId ()) != debug.skipObjects.end ()) {
  	    continue;
  	}
@@ -7132,18 +7989,29 @@ index ab63d78e..668de43a 100644
      }
  }
  
-+void CScene::tickSounds () {
++bool CScene::tickSounds () {
++    bool ended = false;
++
 +    for (const auto& cur : this->m_objects | std::views::values) {
 +	if (cur->is<Objects::CSound> ()) {
-+	    cur->as<Objects::CSound> ()->tick ();
++	    ended |= cur->as<Objects::CSound> ()->tick ();
 +	}
++    }
++
++    return ended;
++}
++
++void CScene::tickPaused () {
++    // scripts stand still while nothing is drawn, but a music player has to hear that its song is over
++    if (this->tickSounds ()) {
++	this->getScriptEngine ().tick ();
 +    }
 +}
 +
  void CScene::updateMouse (const glm::ivec4& viewport) {
      // update virtual mouse position first
      const glm::dvec2 position = this->getContext ().getInputContext ().getMouseInput ().position ();
-@@ -393,6 +425,49 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
+@@ -393,6 +454,49 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
  
      this->m_mousePosition.x = this->m_mousePositionNormalized.x;
      this->m_mousePosition.y = uvs.vstart + mouseY * (uvs.vend - uvs.vstart);
@@ -7193,7 +8061,7 @@ index ab63d78e..668de43a 100644
  }
  
  const Scene& CScene::getScene () const { return *this->getWallpaperData ().as<Scene> (); }
-@@ -425,7 +500,228 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
+@@ -425,7 +529,228 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
  
  const std::vector<CObject*>& CScene::getObjectsByRenderOrder () const { return this->m_objectsByRenderOrder; }
  
@@ -7423,18 +8291,20 @@ index ab63d78e..668de43a 100644
 +    return true;
 +}
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.h b/src/WallpaperEngine/Render/Wallpapers/CScene.h
-index 9e12f3f2..3cfcc007 100644
+index 9e12f3f2..e38e681c 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.h
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.h
-@@ -2,6 +2,7 @@
+@@ -1,7 +1,9 @@
+ #pragma once
  
++#include <set>
  #include "WallpaperEngine/Render/Camera.h"
  
 +#include "WallpaperEngine/Data/JSON.h"
  #include "WallpaperEngine/Render/CWallpaper.h"
  #include "WallpaperEngine/Scripting/ScriptEngine.h"
  
-@@ -40,12 +41,48 @@ public:
+@@ -40,12 +42,49 @@ public:
      const glm::vec2* getMousePosition () const;
      const glm::vec2* getMousePositionLast () const;
      const glm::vec2* getMousePositionNormalized () const;
@@ -7475,15 +8345,28 @@ index 9e12f3f2..3cfcc007 100644
 +    CObject* placeRuntimeLayer (CObject* object);
 +
 +    /** Sound playlists play on while nothing is drawn */
-+    void tickPaused () override { this->tickSounds (); }
++    void tickPaused () override;
  
  protected:
 +    /** Moves sound playlists to their next track; independent of visibility and render order */
-+    void tickSounds ();
++    /** @return True when a sound that plays once ended */
++    bool tickSounds ();
      void renderFrame (const glm::ivec4& viewport) override;
      void updateMouse (const glm::ivec4& viewport);
  
-@@ -61,12 +98,32 @@ private:
+@@ -56,17 +95,44 @@ private:
+     Render::CObject* dispatchObjectType (const Object& object);
+     void addObjectToRenderOrder (const Object& object);
+ 
++    /** how deep parents and dependencies are followed; the walk is recursive */
++    static constexpr int kMaxObjectDepth = 1000;
++    int m_objectDepth = 0;
++    /** objects already looked at: ones that failed are not tried again, and circles of parents or dependencies end */
++    std::set<const Object*> m_createdObjects = {};
++    std::set<const Object*> m_orderedObjects = {};
++
+     std::unique_ptr<Scripting::ScriptEngine> m_scriptEngine;
+     std::unique_ptr<Camera> m_camera;
      ObjectUniquePtr m_bloomObjectData;
      CObject* m_bloomObject = nullptr;
      std::map<int, CObject*> m_objects = {};
@@ -9300,7 +10183,7 @@ index b3f5a82b..9e3977b7 100644
      mathModules.emplace (this->m_instanceId, *this);
  }
 diff --git a/src/WallpaperEngine/Scripting/SceneObject.cpp b/src/WallpaperEngine/Scripting/SceneObject.cpp
-index 8972ba04..874e7009 100644
+index 8972ba04..3da377fc 100644
 --- a/src/WallpaperEngine/Scripting/SceneObject.cpp
 +++ b/src/WallpaperEngine/Scripting/SceneObject.cpp
 @@ -4,41 +4,66 @@
@@ -9778,7 +10661,7 @@ index 8972ba04..874e7009 100644
 +
 +    if (str != nullptr) {
 +	try {
-+	    result = JSON::parse (str);
++	    result = WallpaperEngine::Data::JSON::parseUntrusted (str);
 +	} catch (const std::exception&) {
 +	}
 +	JS_FreeCString (ctx, str);

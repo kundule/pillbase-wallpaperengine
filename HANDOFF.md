@@ -3,7 +3,28 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-27, round 29: script security, pkgrel 29, reviewed and built, pending `sudo pacman -U`)
+## START HERE (2026-12-28, round 30: broken files, songs that end, pkgrel 30 INSTALLED, next song + loop confirmed by the user)
+Source: ~/Ricelin/break-it-2026-12-27/engine.md, all parser, particle, text and shader findings. Web wallpapers (web security off,
+old Chromium) and the MPRIS cover art path are still open.
+- Songs: a sound with playbackmode single stayed isPlaying () after its end, so Persona 5's and Sonic's players never went on to the
+  next song or repeated one. CSound::tick stops and rewinds it now. While nothing is drawn, CScene::tickPaused runs the scripts
+  once when such a sound ends. Looped and playlist sounds work as before.
+- One layer that can't be read or built is left out (WallpaperParser::parseObjects, CScene::dispatchObjectType); before, it ended the wallpaper.
+  A field of the wrong type counts as missing (JSON.h optional), a bad property is skipped.
+- BinaryReader throws at the end of a file, lengths are checked against remaining () before making room.
+- Textures: no images, mipmaps or frames, and data too short for the size, are refused. Rows are read unpadded (RG88 with odd width).
+- Circles of parents or dependencies end; failed layers are not tried again (m_createdObjects). JSON deeper than 200: parseUntrusted.
+- Limits: 250000 particles, 200000 rope segments, 500 includes per shader, 32768 bytes of text, text drawn at most 4096 px per em
+  into 64 M pixels. Largest real values: 100000 particles, 2048 segments, depth 13, 864 characters.
+- Also found on the way: puppet blocks that end before they start (endless loop), particles without a texture (crash), 1 bit
+  bitmap fonts, shader parameters without a default.
+- Checked: check.sh (55 script cases) and CASES=files.py check.sh (104 file cases), release and ASan; only x_native_* fail, as in round 29.
+  803 real textures: same result as pkgrel 29. 25 real scenes: same messages, pictures differ no more than 29 does from itself.
+- wallpaper.sh stops every engine named linux-wallpaperengine when the desktop's wallpaper changes: tests run it under another name.
+- Open: stop () pauses, it does not rewind: a song skipped halfway goes on from there when it comes round again. Loops
+  inside one QuickJS call (round 29). Many layers with huge framebuffers can still fill the video memory.
+
+## Previous START HERE (2026-12-27, round 29: script security, pkgrel 29 INSTALLED)
 Source: ~/Ricelin/break-it-2026-12-27/engine.md findings C1, C2, C3 and H1-H4. Parser, shader and web findings are open.
 - C1: every scene, layer, vector, sound, input and script property function checks the class of `this` and of its
   arguments (JS_GetOpaque2) and throws a TypeError. Layers hold a handle that empties when the layer is deleted. Sound

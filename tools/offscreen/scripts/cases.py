@@ -117,3 +117,11 @@ MK="thisScene.createLayer({image:'models/util/solidlayer.json',origin:'0 0 0',si
 scene("x_drop_running",[obj(id=1000000000,name="evil",scale={"value":"1 1 1","script":"let n=0; const junk=[]; export function update(v){ n++; if(n==3){ "+MK+"; for(let i=0;i<200;i++) junk.push('x'.repeat(100+i)); console.log('made') } if(n==20) console.log('END'); return v }"})])
 scene("x_drop_running_init",[obj(id=1000000000,name="evil",angles={"value":"0 0 0","script":"export function init(v){ "+MK+"; return v } let n=0; export function update(v){ if(++n==20) console.log('END'); return v }"})])
 scene("x_drop_running_timer",[obj(id=1000000000,name="evil",visible={"value":True,"script":"engine.setTimeout(()=>{ "+MK+"; thisLayer.origin },50); let n=0; export function applyUserProperties(p){} export function update(v){ if(++n==20) console.log('END'); return v }"})])
+# ---- a music player like Persona 5's: the next song starts when isPlaying () says no; the last one repeats one song
+PLAYER = """let songs=[], index=0, count=0, started=false;
+export function init(v){ songs=thisScene.enumerateLayers().filter(l=>l.name.includes('.mp3')); return v }
+export function update(v){ if(!started){ started=true; songs[0].play(); return v }
+  if(!songs.some(s=>s.isPlaying())){ songs[index].stop(); count++; if(!LOOP) index=(index+1)%songs.length; songs[index].play(); console.log('SONG '+count+' '+songs[index].name) } return v }"""
+for name, loop in (("snd_next", "false"), ("snd_repeat", "true")):
+    songs = [{"id": 10 + i, "name": f"{i}.mp3", "sound": [f"sounds/{i}.wav"], "playbackmode": "single", "startsilent": True, "volume": 1.0} for i in range(3)]
+    script(name, PLAYER.replace("LOOP", loop), objs=songs, files={f"sounds/{i}.wav": WAV for i in range(3)})
