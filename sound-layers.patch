@@ -1,8 +1,19 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3de95dee..9aa7ea76 100644
+index 3de95dee..194f0dd9 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -434,6 +434,7 @@ set(COMMON_SOURCES
+@@ -46,7 +46,9 @@ set(KISSFFT_TOOLS OFF)
+ 
+ # Download CEF of specified version for current platform
+ # Specify the CEF distribution version.
+-set(CEF_VERSION "135.0.17+gcbc1c5b+chromium-135.0.7049.52")
++# Chromium 156 is an extended stable branch: it gets security fixes for longer. Move this up regularly.
++set(CEF_VERSION "156.0.35+gee5e2fa+chromium-156.0.8078.149")
++set(CEF_KNOWN_SHA1 "0a67d621190535e2c959dce5a8d8668cdbbf0fbd")
+ # CEF_DISTRIBUTION_TYPE default value should be different based on the type of build
+ # debug builds should use standard versions
+ # while release version can do with the minimal version
+@@ -434,6 +436,7 @@ set(COMMON_SOURCES
      src/WallpaperEngine/Render/Objects/CRenderable.h
      src/WallpaperEngine/Render/Objects/CImage.h
      src/WallpaperEngine/Render/Objects/CImage.cpp
@@ -10,7 +21,16 @@ index 3de95dee..9aa7ea76 100644
      src/WallpaperEngine/Render/Objects/CSound.h
      src/WallpaperEngine/Render/Objects/CSound.cpp
      src/WallpaperEngine/Render/Objects/CParticle.h
-@@ -478,6 +479,7 @@ set(COMMON_SOURCES
+@@ -450,6 +453,8 @@ set(COMMON_SOURCES
+     src/WallpaperEngine/WebBrowser/CEF/RenderHandler.h
+     src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp
+     src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
++    src/WallpaperEngine/WebBrowser/CEF/RequestPolicy.cpp
++    src/WallpaperEngine/WebBrowser/CEF/RequestPolicy.h
+     src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
+     src/WallpaperEngine/WebBrowser/CEF/BrowserApp.h
+     src/WallpaperEngine/WebBrowser/CEF/SubprocessApp.cpp
+@@ -478,6 +483,7 @@ set(COMMON_SOURCES
      src/WallpaperEngine/Data/Utils/TypeCaster.h
      src/WallpaperEngine/Data/Utils/BinaryReader.cpp
      src/WallpaperEngine/Data/Utils/BinaryReader.h
@@ -18,7 +38,7 @@ index 3de95dee..9aa7ea76 100644
      src/WallpaperEngine/Data/Utils/MemoryStream.h
      src/WallpaperEngine/Data/Utils/SFINAE.h
      src/WallpaperEngine/Data/Parsers/DynamicValueParser.h
-@@ -689,6 +691,10 @@ add_executable(linux-wallpaperengine
+@@ -689,6 +695,10 @@ add_executable(linux-wallpaperengine
      src/main.cpp)
  
  target_link_libraries (linux-wallpaperengine PUBLIC linux-wallpaperengine-lib)
@@ -29,6 +49,46 @@ index 3de95dee..9aa7ea76 100644
  
  # Install the main executable and shared library via install(TARGETS)
  # so that CMake automatically strips/replaces the build-time RPATH.
+diff --git a/CMakeModules/DownloadCEF.cmake b/CMakeModules/DownloadCEF.cmake
+index 650f4648..0396f9ac 100644
+--- a/CMakeModules/DownloadCEF.cmake
++++ b/CMakeModules/DownloadCEF.cmake
+@@ -18,16 +18,21 @@ function(DownloadCEF platform version download_dir)
+ 
+   # Download and/or extract the binary distribution if necessary.
+   if(NOT IS_DIRECTORY "${CEF_ROOT}")
+-    set(CEF_DOWNLOAD_FILENAME "${CEF_DISTRIBUTION}.tar.bz2")
++    # newer releases are published as .tar.xz only
++    set(CEF_DOWNLOAD_FILENAME "${CEF_DISTRIBUTION}.tar.xz")
+     set(CEF_DOWNLOAD_PATH "${CEF_DOWNLOAD_DIR}/${CEF_DOWNLOAD_FILENAME}")
+     if(NOT EXISTS "${CEF_DOWNLOAD_PATH}")
+       set(CEF_DOWNLOAD_URL "https://cef-builds.spotifycdn.com/${CEF_DOWNLOAD_FILENAME}")
+       string(REPLACE "+" "%2B" CEF_DOWNLOAD_URL_ESCAPED ${CEF_DOWNLOAD_URL})
+ 
+-      # Download the SHA1 hash for the binary distribution.
+-      message(STATUS "Downloading ${CEF_DOWNLOAD_PATH}.sha1 from ${CEF_DOWNLOAD_URL_ESCAPED}...")
+-      file(DOWNLOAD "${CEF_DOWNLOAD_URL_ESCAPED}.sha1" "${CEF_DOWNLOAD_PATH}.sha1")
+-      file(READ "${CEF_DOWNLOAD_PATH}.sha1" CEF_SHA1)
++      # a known release is checked against the hash we wrote down, any other against the one published beside it
++      if(CEF_KNOWN_SHA1 AND "${platform}" STREQUAL "linux64_minimal")
++        set(CEF_SHA1 "${CEF_KNOWN_SHA1}")
++      else()
++        message(STATUS "Downloading ${CEF_DOWNLOAD_PATH}.sha1 from ${CEF_DOWNLOAD_URL_ESCAPED}...")
++        file(DOWNLOAD "${CEF_DOWNLOAD_URL_ESCAPED}.sha1" "${CEF_DOWNLOAD_PATH}.sha1")
++        file(READ "${CEF_DOWNLOAD_PATH}.sha1" CEF_SHA1)
++      endif()
+ 
+       # Download the binary distribution and verify the hash.
+       message(STATUS "Downloading ${CEF_DOWNLOAD_PATH}...")
+@@ -41,7 +46,7 @@ function(DownloadCEF platform version download_dir)
+     # Extract the binary distribution.
+     message(STATUS "Extracting ${CEF_DOWNLOAD_PATH}...")
+     execute_process(
+-      COMMAND ${CMAKE_COMMAND} -E tar xzf "${CEF_DOWNLOAD_DIR}/${CEF_DOWNLOAD_FILENAME}"
++      COMMAND ${CMAKE_COMMAND} -E tar xf "${CEF_DOWNLOAD_DIR}/${CEF_DOWNLOAD_FILENAME}"
+       WORKING_DIRECTORY ${CEF_DOWNLOAD_DIR}
+       )
+   endif()
 diff --git a/src/WallpaperEngine/Application/ApplicationContext.cpp b/src/WallpaperEngine/Application/ApplicationContext.cpp
 index e86f750b..8091b6ef 100644
 --- a/src/WallpaperEngine/Application/ApplicationContext.cpp
@@ -1908,6 +1968,126 @@ index 00000000..bb6c959b
 +    Section m_section;
 +};
 +} // namespace WallpaperEngine::Data::Utils
+diff --git a/src/WallpaperEngine/FileSystem/Adapters/MediaCover.cpp b/src/WallpaperEngine/FileSystem/Adapters/MediaCover.cpp
+index 0a993bb9..975024e2 100644
+--- a/src/WallpaperEngine/FileSystem/Adapters/MediaCover.cpp
++++ b/src/WallpaperEngine/FileSystem/Adapters/MediaCover.cpp
+@@ -1,6 +1,10 @@
++#include <fcntl.h>
+ #include <filesystem>
+-#include <fstream>
+ #include <memory>
++#include <sstream>
++#include <stb_image.h>
++#include <sys/stat.h>
++#include <unistd.h>
+ 
+ #include "MediaCover.h"
+ 
+@@ -11,6 +15,79 @@
+ using namespace WallpaperEngine::FileSystem;
+ using namespace WallpaperEngine::FileSystem::Adapters;
+ 
++namespace {
++/** same limit as a downloaded cover */
++constexpr off_t MAX_COVER_BYTES = 20000000;
++constexpr int MAX_COVER_SIDE = 8192;
++
++/** players write spaces and other letters in a file:// address as %20 */
++std::string decodeUrl (const std::string& url) {
++    std::string result;
++
++    for (size_t i = 0; i < url.size (); i++) {
++	if (url[i] == '%' && i + 2 < url.size () && isxdigit (static_cast<unsigned char> (url[i + 1]))
++	    && isxdigit (static_cast<unsigned char> (url[i + 2]))) {
++	    result += static_cast<char> (std::stoi (url.substr (i + 1, 2), nullptr, 16));
++	    i += 2;
++	} else {
++	    result += url[i];
++	}
++    }
++
++    return result;
++}
++
++/** Any program can be the player, so the file it names can be anything: only a picture of a sane size is read */
++std::string readCover (const std::filesystem::path& file) {
++    const auto fail
++	= [&file] (const char* why) { throw std::filesystem::filesystem_error (why, file, std::error_code ()); };
++    // O_NONBLOCK: opening a named pipe would wait for a writer
++    const int fd = ::open (file.c_str (), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
++
++    if (fd < 0) {
++	fail ("Media file cannot be opened");
++    }
++
++    std::string data;
++    struct stat info {};
++    const bool regular = fstat (fd, &info) == 0 && S_ISREG (info.st_mode);
++
++    if (regular && info.st_size <= MAX_COVER_BYTES) {
++	data.resize (info.st_size);
++	size_t done = 0;
++
++	while (done < data.size ()) {
++	    const ssize_t count = ::read (fd, data.data () + done, data.size () - done);
++
++	    if (count <= 0) {
++		break;
++	    }
++
++	    done += count;
++	}
++
++	data.resize (done);
++    }
++
++    ::close (fd);
++
++    if (!regular) {
++	fail ("Media file is not a regular file");
++    }
++
++    int width = 0, height = 0, channels = 0;
++
++    if (!stbi_info_from_memory (
++	    reinterpret_cast<const stbi_uc*> (data.data ()), static_cast<int> (data.size ()), &width, &height, &channels
++	)
++	|| width > MAX_COVER_SIDE || height > MAX_COVER_SIDE) {
++	fail ("Media file is not a picture that can be shown");
++    }
++
++    return data;
++}
++} // namespace
++
+ ReadStreamSharedPtr MediaCoverAdapter::open (const std::filesystem::path& path) const {
+     if (path != "$mediaThumbnail") {
+ 	throw std::filesystem::filesystem_error (
+@@ -32,17 +109,13 @@ ReadStreamSharedPtr MediaCoverAdapter::open (const std::filesystem::path& path)
+ 	);
+     }
+ 
+-    std::filesystem::path file = std::filesystem::absolute (album);
+-
+-    if (std::filesystem::exists (file) == false) {
+-	throw std::filesystem::filesystem_error ("Media file does not exist", file, std::error_code ());
+-    }
+-
+-    if (std::filesystem::is_regular_file (file) == false) {
+-	throw std::filesystem::filesystem_error ("Media file is not a regular file", file, std::error_code ());
+-    }
++    const std::filesystem::path decoded = decodeUrl (album);
++    std::error_code ec;
+ 
+-    return std::make_shared<std::ifstream> (file);
++    // not every player encodes the address, so a file with a real % in its name is tried as it is
++    return std::make_shared<std::istringstream> (
++	readCover (std::filesystem::exists (decoded, ec) ? decoded : std::filesystem::path (album))
++    );
+ }
+ 
+ bool MediaCoverAdapter::exists (const std::filesystem::path& path) const { return path == ""; }
 diff --git a/src/WallpaperEngine/FileSystem/Adapters/Package.cpp b/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
 index fb34be60..c595d62d 100644
 --- a/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
@@ -2280,10 +2460,10 @@ index 7839ce56..78d9eeee 100644
  };
  } // namespace WallpaperEngine::Input
 diff --git a/src/WallpaperEngine/Media/DBusMediaSource.cpp b/src/WallpaperEngine/Media/DBusMediaSource.cpp
-index 83a50f34..edaf23a9 100644
+index 83a50f34..cd0ca6dc 100644
 --- a/src/WallpaperEngine/Media/DBusMediaSource.cpp
 +++ b/src/WallpaperEngine/Media/DBusMediaSource.cpp
-@@ -1,5 +1,20 @@
+@@ -1,5 +1,79 @@
  #include "DBusMediaSource.h"
  
 +#include <algorithm>
@@ -2299,12 +2479,116 @@ index 83a50f34..edaf23a9 100644
 +namespace {
 +/** Calls to players block the wallpaper, and libdbus would wait about 25 s for one that hangs */
 +constexpr int REPLY_TIMEOUT_MS = 250;
++
++/** Players are other programs: a value of another type than expected must not be read as if it were right */
++std::string readString (DBusMessageIter& iter) {
++    const int type = dbus_message_iter_get_arg_type (&iter);
++    const char* value = nullptr;
++
++    if (type == DBUS_TYPE_STRING || type == DBUS_TYPE_OBJECT_PATH) {
++	dbus_message_iter_get_basic (&iter, &value);
++    }
++
++    return value ?: "";
++}
++
++/** some players send times as another kind of number */
++int64_t readNumber (DBusMessageIter& iter) {
++    DBusBasicValue value {};
++
++    switch (dbus_message_iter_get_arg_type (&iter)) {
++	case DBUS_TYPE_INT64:
++	    dbus_message_iter_get_basic (&iter, &value);
++	    return value.i64;
++	case DBUS_TYPE_UINT64:
++	    dbus_message_iter_get_basic (&iter, &value);
++	    return static_cast<int64_t> (std::min<uint64_t> (value.u64, INT64_MAX));
++	case DBUS_TYPE_INT32:
++	    dbus_message_iter_get_basic (&iter, &value);
++	    return value.i32;
++	case DBUS_TYPE_UINT32:
++	    dbus_message_iter_get_basic (&iter, &value);
++	    return value.u32;
++	case DBUS_TYPE_DOUBLE:
++	    dbus_message_iter_get_basic (&iter, &value);
++	    return value.dbl > -9e18 && value.dbl < 9e18 ? static_cast<int64_t> (value.dbl) : 0;
++	default:
++	    return 0;
++    }
++}
++
++/** enters the container only if it is one of the wanted type; an iterator that was not entered reads as empty */
++bool enter (DBusMessageIter& iter, const int type, DBusMessageIter& inside) {
++    if (dbus_message_iter_get_arg_type (&iter) != type) {
++	return false;
++    }
++
++    dbus_message_iter_recurse (&iter, &inside);
++    return true;
++}
++
++/** one entry of an a{sv}: its key and what is in the variant */
++bool readEntry (DBusMessageIter& dict, std::string& key, DBusMessageIter& value) {
++    DBusMessageIter entry;
++
++    if (!enter (dict, DBUS_TYPE_DICT_ENTRY, entry)) {
++	return false;
++    }
++
++    key = readString (entry);
++    return dbus_message_iter_next (&entry) && enter (entry, DBUS_TYPE_VARIANT, value);
++}
 +} // namespace
 +
  #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
  #include "WallpaperEngine/Logging/Log.h"
  
-@@ -51,6 +66,8 @@ DBusHandlerResult dbus_message_filter (DBusConnection* connection, DBusMessage*
+@@ -12,35 +86,22 @@ DBusHandlerResult dbus_message_filter (DBusConnection* connection, DBusMessage*
+ 	return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+     }
+ 
+-    const char* interface = nullptr;
+     DBusMessageIter iter;
++    DBusMessageIter changed;
+ 
+-    dbus_message_iter_init (message, &iter);
+-    dbus_message_iter_get_basic (&iter, &interface);
+-
+-    std::string iface = interface ?: "";
+-
+-    if (iface != "org.mpris.MediaPlayer2.Player") {
++    if (!dbus_message_iter_init (message, &iter) || readString (iter) != "org.mpris.MediaPlayer2.Player"
++	|| !dbus_message_iter_next (&iter) || !enter (iter, DBUS_TYPE_ARRAY, changed)) {
+ 	return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+     }
+ 
+-    DBusMessageIter changed;
+-
+-    dbus_message_iter_next (&iter);
+-    dbus_message_iter_recurse (&iter, &changed);
+-
+     while (dbus_message_iter_get_arg_type (&changed) == DBUS_TYPE_DICT_ENTRY) {
+-	DBusMessageIter entry;
+-	dbus_message_iter_recurse (&changed, &entry);
+-
+-	const char* key = nullptr;
+-	dbus_message_iter_get_basic (&entry, &key);
+-
+-	std::string keyStr = key ?: "";
+-
++	std::string keyStr;
+ 	DBusMessageIter value;
+-	dbus_message_iter_next (&entry);
+-	dbus_message_iter_recurse (&entry, &value);
++
++	if (!readEntry (changed, keyStr, value)) {
++	    dbus_message_iter_next (&changed);
++	    continue;
++	}
+ 
+ 	if (keyStr == "Metadata") {
+ 	    mediaSource->parseMetadata (value);
+@@ -51,6 +112,8 @@ DBusHandlerResult dbus_message_filter (DBusConnection* connection, DBusMessage*
  	dbus_message_iter_next (&changed);
      }
  
@@ -2313,7 +2597,7 @@ index 83a50f34..edaf23a9 100644
      return DBUS_HANDLER_RESULT_HANDLED;
  }
  
-@@ -65,6 +82,9 @@ DBusMediaSource::DBusMediaSource (std::chrono::milliseconds updateInterval) : Me
+@@ -65,6 +128,9 @@ DBusMediaSource::DBusMediaSource (std::chrono::milliseconds updateInterval) : Me
  	sLog.exception ("Could not connect to DBus: ", err.message);
      }
  
@@ -2323,9 +2607,85 @@ index 83a50f34..edaf23a9 100644
      dbus_connection_add_filter (this->m_connection, dbus_message_filter, this, nullptr);
  
      dbus_bus_add_match (
-@@ -146,15 +166,15 @@ void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
+@@ -86,29 +152,25 @@ DBusMediaSource::~DBusMediaSource () {
  
- 	    std::string artUrlStr = artUrl ?: "";
+ void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
+     DBusMessageIter dict;
+-    dbus_message_iter_recurse (&variant, &dict);
++
++    if (!enter (variant, DBUS_TYPE_ARRAY, dict)) {
++	return;
++    }
+ 
+     bool metadataUpdate = false;
+     bool albumUpdate = false;
+ 
+     while (dbus_message_iter_get_arg_type (&dict) == DBUS_TYPE_DICT_ENTRY) {
+-	DBusMessageIter entry;
+-	dbus_message_iter_recurse (&dict, &entry);
+-
+-	const char* key = nullptr;
+-	dbus_message_iter_get_basic (&entry, &key);
+-
+-	std::string keyStr = key ?: "";
+-
++	std::string keyStr;
+ 	DBusMessageIter value;
+-	dbus_message_iter_next (&entry);
+-	dbus_message_iter_recurse (&entry, &value);
+ 
+-	if (keyStr == "xesam:title") {
+-	    const char* title = nullptr;
+-	    dbus_message_iter_get_basic (&value, &title);
++	if (!readEntry (dict, keyStr, value)) {
++	    dbus_message_iter_next (&dict);
++	    continue;
++	}
+ 
+-	    std::string titleStr = title ?: "";
++	if (keyStr == "xesam:title") {
++	    const std::string titleStr = readString (value);
+ 
+ 	    if (this->m_mediaInfo.title != titleStr) {
+ 		this->m_mediaInfo.title = titleStr;
+@@ -117,13 +179,8 @@ void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
+ 	} else if (keyStr == "xesam:artist") {
+ 	    DBusMessageIter arr;
+ 
+-	    dbus_message_iter_recurse (&value, &arr);
+-
+-	    if (dbus_message_iter_get_arg_type (&arr) == DBUS_TYPE_STRING) {
+-		const char* artist = nullptr;
+-		dbus_message_iter_get_basic (&arr, &artist);
+-
+-		std::string artistStr = artist ?: "";
++	    if (enter (value, DBUS_TYPE_ARRAY, arr) && dbus_message_iter_get_arg_type (&arr) == DBUS_TYPE_STRING) {
++		const std::string artistStr = readString (arr);
+ 
+ 		if (this->m_mediaInfo.artist != artistStr) {
+ 		    this->m_mediaInfo.artist = artistStr;
+@@ -131,34 +188,27 @@ void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
+ 		}
+ 	    }
+ 	} else if (keyStr == "xesam:album") {
+-	    const char* album = nullptr;
+-	    dbus_message_iter_get_basic (&value, &album);
+-
+-	    std::string albumStr = album ?: "";
++	    const std::string albumStr = readString (value);
+ 
+ 	    if (this->m_mediaInfo.album != albumStr) {
+ 		this->m_mediaInfo.album = albumStr;
+ 		albumUpdate = true;
+ 	    }
+ 	} else if (keyStr == "mpris:artUrl") {
+-	    const char* artUrl = nullptr;
+-	    dbus_message_iter_get_basic (&value, &artUrl);
++	    const std::string artUrlStr = readString (value);
+ 
+-	    std::string artUrlStr = artUrl ?: "";
++	    if (artUrlStr != this->m_artUrl || !this->m_mediaInfo.url.has_value ()) {
++		this->m_artUrl = artUrlStr;
  
 -	    if (artUrlStr.empty () && this->m_mediaInfo.url.has_value ()) {
 -		this->m_mediaInfo.url.reset ();
@@ -2336,9 +2696,6 @@ index 83a50f34..edaf23a9 100644
 -	    } else if (!this->m_mediaInfo.url.has_value ()) {
 -		this->m_mediaInfo.url = artUrlStr;
 -		albumUpdate = true;
-+	    if (artUrlStr != this->m_artUrl || !this->m_mediaInfo.url.has_value ()) {
-+		this->m_artUrl = artUrlStr;
-+
 +		const auto resolved = artUrlStr.empty () ? std::nullopt : this->resolveArtUrl (artUrlStr);
 +
 +		if (resolved != this->m_mediaInfo.url) {
@@ -2347,8 +2704,39 @@ index 83a50f34..edaf23a9 100644
 +		}
  	    }
  	} else if (keyStr == "mpris:length") {
- 	    int64_t length = 0;
-@@ -217,8 +237,156 @@ void DBusMediaSource::parsePosition (DBusMessageIter& variant) {
+-	    int64_t length = 0;
+-	    dbus_message_iter_get_basic (&value, &length);
++	    const int64_t length = readNumber (value);
+ 
+ 	    if (this->m_mediaInfo.duration != length) {
+ 		this->m_mediaInfo.duration = length;
+@@ -184,9 +234,12 @@ void DBusMediaSource::parseMetadata (DBusMessageIter& variant) {
+ }
+ 
+ void DBusMediaSource::parsePlaybackStatus (DBusMessageIter& variant, const char* sender) {
+-    const char* status = nullptr;
+-    dbus_message_iter_get_basic (&variant, &status);
+-    std::string statusStr = status ?: "";
++    const std::string statusStr = readString (variant);
++
++    if (statusStr.empty ()) {
++	return;
++    }
++
+     PlaybackState newState = this->m_mediaInfo.playbackState;
+ 
+     if (statusStr == "Playing") {
+@@ -208,8 +261,7 @@ void DBusMediaSource::parsePlaybackStatus (DBusMessageIter& variant, const char*
+ }
+ 
+ void DBusMediaSource::parsePosition (DBusMessageIter& variant) {
+-    int64_t position = 0;
+-    dbus_message_iter_get_basic (&variant, &position);
++    const int64_t position = readNumber (variant);
+ 
+     if (this->m_mediaInfo.position != position) {
+ 	this->m_mediaInfo.position = position;
+@@ -217,8 +269,156 @@ void DBusMediaSource::parsePosition (DBusMessageIter& variant) {
      }
  }
  
@@ -2505,7 +2893,7 @@ index 83a50f34..edaf23a9 100644
  
      // drain any dbus events
      dbus_connection_read_write (this->m_connection, 0);
-@@ -227,6 +395,37 @@ void DBusMediaSource::update () {
+@@ -227,6 +427,37 @@ void DBusMediaSource::update () {
  	;
  }
  
@@ -2543,7 +2931,7 @@ index 83a50f34..edaf23a9 100644
  DBusMessage* DBusMediaSource::dbusMessage (
      const char* bus_name, const char* path, const char* interface, const char* method, const char* iface,
      const char* prop
-@@ -241,10 +440,11 @@ DBusMessage* DBusMediaSource::dbusMessage (
+@@ -241,10 +472,11 @@ DBusMessage* DBusMediaSource::dbusMessage (
  	dbus_message_append_args (msg, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
      }
  
@@ -2556,7 +2944,19 @@ index 83a50f34..edaf23a9 100644
  	return nullptr;
      }
  
-@@ -288,6 +488,9 @@ void DBusMediaSource::detectPlayer () {
+@@ -272,10 +504,7 @@ void DBusMediaSource::detectPlayer () {
+     dbus_message_iter_recurse (&iter, &array);
+ 
+     while (dbus_message_iter_get_arg_type (&array) != DBUS_TYPE_INVALID) {
+-	char* name;
+-	dbus_message_iter_get_basic (&array, &name);
+-
+-	std::string service = name;
++	const std::string service = readString (array);
+ 
+ 	if (service.starts_with ("org.mpris.MediaPlayer2.")) {
+ 	    players.push_back (service);
+@@ -288,6 +517,9 @@ void DBusMediaSource::detectPlayer () {
  	return;
      }
  
@@ -2566,7 +2966,7 @@ index 83a50f34..edaf23a9 100644
      for (const auto& player : players) {
  	// also get playback status
  	reply = this->dbusMessage (
-@@ -296,7 +499,7 @@ void DBusMediaSource::detectPlayer () {
+@@ -296,21 +528,32 @@ void DBusMediaSource::detectPlayer () {
  	);
  
  	if (reply == nullptr) {
@@ -2575,7 +2975,18 @@ index 83a50f34..edaf23a9 100644
  	}
  
  	Data::Utils::ScopeGuard guard2 ([reply] { dbus_message_unref (reply); });
-@@ -311,6 +514,15 @@ void DBusMediaSource::detectPlayer () {
+ 
+ 	DBusMessageIter outer;
+-	dbus_message_iter_init (reply, &outer);
+ 	DBusMessageIter variant;
+-	dbus_message_iter_recurse (&outer, &variant);
++
++	if (!dbus_message_iter_init (reply, &outer) || !enter (outer, DBUS_TYPE_VARIANT, variant)) {
++	    continue;
++	}
+ 
+ 	this->parsePlaybackStatus (variant, player.c_str ());
+ 
  	if (this->m_currentPlayer.has_value ()) {
  	    break;
  	}
@@ -2591,7 +3002,7 @@ index 83a50f34..edaf23a9 100644
      }
  }
  
-@@ -324,6 +536,8 @@ void DBusMediaSource::initialStatusFetch () {
+@@ -324,24 +567,42 @@ void DBusMediaSource::initialStatusFetch () {
  	"org.mpris.MediaPlayer2.Player", "Metadata"
      );
  
@@ -2600,7 +3011,19 @@ index 83a50f34..edaf23a9 100644
      if (reply == nullptr) {
  	return;
      }
-@@ -339,9 +553,24 @@ void DBusMediaSource::initialStatusFetch () {
+ 
+     Data::Utils::ScopeGuard guard ([reply] { dbus_message_unref (reply); });
+     DBusMessageIter outer;
+-    dbus_message_iter_init (reply, &outer);
+-
+     DBusMessageIter variant;
+-    dbus_message_iter_recurse (&outer, &variant);
++
++    if (!dbus_message_iter_init (reply, &outer) || !enter (outer, DBUS_TYPE_VARIANT, variant)) {
++	return;
++    }
+ 
+     this->parseMetadata (variant);
  }
  
  void DBusMediaSource::performUpdate () {
@@ -2627,7 +3050,7 @@ index 83a50f34..edaf23a9 100644
      }
  
      DBusMessage* reply = this->dbusMessage (
-@@ -350,6 +579,11 @@ void DBusMediaSource::performUpdate () {
+@@ -350,18 +611,26 @@ void DBusMediaSource::performUpdate () {
      );
  
      if (reply == nullptr) {
@@ -2639,16 +3062,26 @@ index 83a50f34..edaf23a9 100644
  	return;
      }
  
-@@ -363,6 +597,9 @@ void DBusMediaSource::performUpdate () {
-     dbus_int64_t position = 0;
-     dbus_message_iter_get_basic (&variant, &position);
+     Data::Utils::ScopeGuard guard ([reply] { dbus_message_unref (reply); });
+     DBusMessageIter outer;
+-    dbus_message_iter_init (reply, &outer);
+-
+     DBusMessageIter variant;
+-    dbus_message_iter_recurse (&outer, &variant);
  
+-    dbus_int64_t position = 0;
+-    dbus_message_iter_get_basic (&variant, &position);
++    if (!dbus_message_iter_init (reply, &outer) || !enter (outer, DBUS_TYPE_VARIANT, variant)) {
++	return;
++    }
++
++    const int64_t position = readNumber (variant);
++
 +    this->m_positionBase = static_cast<double> (position);
 +    this->m_positionAt = std::chrono::steady_clock::now ();
-+
+ 
      if (this->m_mediaInfo.position != position) {
  	this->m_mediaInfo.position = position;
- 	this->fireMetadataListeners ();
 diff --git a/src/WallpaperEngine/Media/DBusMediaSource.h b/src/WallpaperEngine/Media/DBusMediaSource.h
 index 8bc6a180..c07a1fc9 100644
 --- a/src/WallpaperEngine/Media/DBusMediaSource.h
@@ -8400,7 +8833,7 @@ index 9e12f3f2..e38e681c 100644
      std::shared_ptr<const CFBO> _rt_8FrameBuffer = nullptr;
      std::shared_ptr<const CFBO> _rt_Bloom = nullptr;
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp b/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
-index d1749535..7ef8e664 100644
+index d1749535..722bd1b3 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
 +++ b/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
 @@ -2,6 +2,10 @@
@@ -8414,6 +8847,20 @@ index d1749535..7ef8e664 100644
  #include "WallpaperEngine/WebBrowser/CEF/WPSchemeHandlerFactory.h"
  
  #include "WallpaperEngine/Data/Model/Project.h"
+@@ -29,10 +33,10 @@ CWeb::CWeb (
+     // documentaion says that 60 fps is maximum value
+     browserSettings.windowless_frame_rate = std::max (60, context.getApp ().getContext ().settings.render.maximumFPS);
+ 
+-    this->m_client = new WebBrowser::CEF::BrowserClient (m_renderHandler);
+     // use the custom scheme for the wallpaper's files
+-    const std::string htmlURL = WPSchemeHandlerFactory::generateSchemeName (this->getWeb ().project.workshopId)
+-	+ "://root/" + this->getWeb ().filename;
++    const std::string scheme = WPSchemeHandlerFactory::generateSchemeName (this->getWeb ().project.workshopId);
++    this->m_client = new WebBrowser::CEF::BrowserClient (m_renderHandler, scheme);
++    const std::string htmlURL = scheme + "://root/" + this->getWeb ().filename;
+     this->m_browser
+ 	= CefBrowserHost::CreateBrowserSync (window_info, this->m_client, htmlURL, browserSettings, nullptr, nullptr);
+ }
 @@ -116,8 +120,21 @@ void CWeb::updateMouse (const glm::ivec4& viewport) {
  }
  
@@ -13220,15 +13667,99 @@ index 3d651665..1f9bbaf6 100644
      mpv_set_option_string (this->m_handle, "fbo-format", "rgba8");
      mpv_set_option_string (this->m_handle, "vo", "libmpv");
      mpv_set_option_string (this->m_handle, "profile", "fast");
+diff --git a/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp b/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
+index 93c82ed6..8cf85496 100644
+--- a/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
++++ b/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
+@@ -20,12 +20,11 @@ void BrowserApp::OnContextInitialized () {
+ void BrowserApp::OnBeforeCommandLineProcessing (const CefString& process_type, CefRefPtr<CefCommandLine> command_line) {
+     command_line->AppendSwitchWithValue (
+ 	"--disable-features",
+-	"IsolateOrigins,HardwareMediaKeyHandling,WebContentsOcclusion,RendererCodeIntegrityEnabled,site-per-process"
++	"HardwareMediaKeyHandling,WebContentsOcclusion"
+     );
+     command_line->AppendSwitch ("--disable-gpu-shader-disk-cache");
+-    command_line->AppendSwitch ("--disable-site-isolation-trials");
+-    command_line->AppendSwitch ("--disable-web-security");
+-    command_line->AppendSwitchWithValue ("--remote-allow-origins", "*");
++    // the wallpaper's own files count as a secure page, and some wallpapers use services that only speak http
++    command_line->AppendSwitch ("--allow-running-insecure-content");
+     command_line->AppendSwitchWithValue ("--autoplay-policy", "no-user-gesture-required");
+     command_line->AppendSwitch ("--disable-background-timer-throttling");
+     command_line->AppendSwitch ("--disable-backgrounding-occluded-windows");
+diff --git a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp
+index 14618ce5..e07f0099 100644
+--- a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp
++++ b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp
+@@ -1,7 +1,55 @@
+ #include "BrowserClient.h"
++#include "RequestPolicy.h"
++
++#include "WallpaperEngine/Logging/Log.h"
++#include "include/cef_parser.h"
+ 
+ using namespace WallpaperEngine::WebBrowser::CEF;
+ 
+-BrowserClient::BrowserClient (CefRefPtr<CefRenderHandler> ptr) : m_renderHandler (std::move (ptr)) { }
++BrowserClient::BrowserClient (CefRefPtr<CefRenderHandler> ptr, std::string ownScheme) :
++    m_renderHandler (std::move (ptr)), m_ownScheme (std::move (ownScheme)) { }
++
++CefRefPtr<CefRenderHandler> BrowserClient::GetRenderHandler () { return m_renderHandler; }
++
++bool BrowserClient::isAllowed (const CefString& url) const {
++    CefURLParts parts;
++
++    if (!CefParseURL (url, parts)) {
++	return false;
++    }
++
++    const std::string scheme = CefString (&parts.scheme);
++    const std::string host = CefString (&parts.host);
++
++    if (RequestPolicy::isAllowed (scheme, host, this->m_ownScheme)) {
++	return true;
++    }
++
++    // no path: it can be long, and hold keys
++    sLog.debug ("Web wallpaper kept away from ", scheme, "://", host);
++    return false;
++}
++
++bool BrowserClient::OnBeforeBrowse (
++    CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool user_gesture,
++    bool is_redirect
++) {
++    return !this->isAllowed (request->GetURL ());
++}
++
++BrowserClient::ReturnValue BrowserClient::OnBeforeResourceLoad (
++    CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request,
++    CefRefPtr<CefCallback> callback
++) {
++    return this->isAllowed (request->GetURL ()) ? RV_CONTINUE : RV_CANCEL;
++}
+ 
+-CefRefPtr<CefRenderHandler> BrowserClient::GetRenderHandler () { return m_renderHandler; }
+\ No newline at end of file
++void BrowserClient::OnResourceRedirect (
++    CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request,
++    CefRefPtr<CefResponse> response, CefString& new_url
++) {
++    // a public address may not send the wallpaper on to a private one
++    if (!this->isAllowed (new_url)) {
++	new_url = "about:blank";
++    }
++}
 diff --git a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
-index 499bb738..824e6e36 100644
+index 499bb738..5f6f8729 100644
 --- a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
 +++ b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
-@@ -1,20 +1,30 @@
+@@ -1,20 +1,72 @@
  #pragma once
  
  #include "include/cef_client.h"
 +#include "include/cef_life_span_handler.h"
++#include "include/cef_request_handler.h"
  
  namespace WallpaperEngine::WebBrowser::CEF {
  // *************************************************************************
@@ -13236,27 +13767,70 @@ index 499bb738..824e6e36 100644
  //! CefClient instance can be shared among any number of browsers.
  // *************************************************************************
 -class BrowserClient : public CefClient {
-+class BrowserClient : public CefClient, public CefLifeSpanHandler {
++class BrowserClient : public CefClient,
++		      public CefLifeSpanHandler,
++		      public CefRequestHandler,
++		      public CefResourceRequestHandler {
  public:
-     explicit BrowserClient (CefRefPtr<CefRenderHandler> ptr);
+-    explicit BrowserClient (CefRefPtr<CefRenderHandler> ptr);
++    /** @param ownScheme scheme of the wallpaper's own files */
++    BrowserClient (CefRefPtr<CefRenderHandler> ptr, std::string ownScheme);
  
      [[nodiscard]] CefRefPtr<CefRenderHandler> GetRenderHandler () override;
  
 +    [[nodiscard]] CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler () override { return this; }
++    [[nodiscard]] CefRefPtr<CefRequestHandler> GetRequestHandler () override { return this; }
++
++    //! \brief CefLifeSpanHandler interface, a wallpaper has no windows to open
++    bool OnBeforePopup (
++	CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int popup_id, const CefString& target_url,
++	const CefString& target_frame_name, CefLifeSpanHandler::WindowOpenDisposition target_disposition,
++	bool user_gesture, const CefPopupFeatures& popupFeatures, CefWindowInfo& windowInfo,
++	CefRefPtr<CefClient>& client, CefBrowserSettings& settings, CefRefPtr<CefDictionaryValue>& extra_info,
++	bool* no_javascript_access
++    ) override {
++	return true;
++    }
 +
 +    //! \brief CefLifeSpanHandler interface, the browser's last call
 +    void OnBeforeClose (CefRefPtr<CefBrowser> browser) override { this->m_closed = true; }
 +    [[nodiscard]] bool isClosed () const { return this->m_closed; }
++
++    //! \brief CefRequestHandler interface, pages and frames
++    bool OnBeforeBrowse (
++	CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool user_gesture,
++	bool is_redirect
++    ) override;
++    CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler (
++	CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool is_navigation,
++	bool is_download, const CefString& request_initiator, bool& disable_default_handling
++    ) override {
++	return this;
++    }
++
++    //! \brief CefResourceRequestHandler interface, everything a page loads, on the IO thread
++    ReturnValue OnBeforeResourceLoad (
++	CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request,
++	CefRefPtr<CefCallback> callback
++    ) override;
++    void OnResourceRedirect (
++	CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request,
++	CefRefPtr<CefResponse> response, CefString& new_url
++    ) override;
 +
      CefRefPtr<CefRenderHandler> m_renderHandler = nullptr;
  
      IMPLEMENT_REFCOUNTING (BrowserClient);
 +
 +private:
++    [[nodiscard]] bool isAllowed (const CefString& url) const;
++
++    const std::string m_ownScheme;
 +    bool m_closed = false;
  };
- } // namespace WallpaperEngine::WebBrowser::CEF
+-} // namespace WallpaperEngine::WebBrowser::CEF
 \ No newline at end of file
++} // namespace WallpaperEngine::WebBrowser::CEF
 diff --git a/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.cpp b/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.cpp
 index 7cfc1ce3..4917e0ca 100644
 --- a/src/WallpaperEngine/WebBrowser/CEF/RenderHandler.cpp
@@ -13298,3 +13872,153 @@ index a9315bae..6dcf0037 100644
      //! \brief CefBase interface
      IMPLEMENT_REFCOUNTING (RenderHandler);
  
+diff --git a/src/WallpaperEngine/WebBrowser/CEF/RequestPolicy.cpp b/src/WallpaperEngine/WebBrowser/CEF/RequestPolicy.cpp
+new file mode 100644
+index 00000000..91eb853e
+--- /dev/null
++++ b/src/WallpaperEngine/WebBrowser/CEF/RequestPolicy.cpp
+@@ -0,0 +1,87 @@
++#include "RequestPolicy.h"
++
++#include <algorithm>
++#include <arpa/inet.h>
++#include <array>
++
++using namespace WallpaperEngine::WebBrowser::CEF;
++
++namespace {
++bool isPrivateV4 (const uint32_t ip) {
++    struct Range {
++	uint32_t base;
++	int bits;
++    };
++    // this host, private, shared (Tailscale), loopback, link-local, private, private, multicast and reserved
++    static constexpr std::array<Range, 8> ranges = { {
++	{ 0x00000000, 8 },
++	{ 0x0A000000, 8 },
++	{ 0x64400000, 10 },
++	{ 0x7F000000, 8 },
++	{ 0xA9FE0000, 16 },
++	{ 0xAC100000, 12 },
++	{ 0xC0A80000, 16 },
++	{ 0xE0000000, 3 },
++    } };
++
++    return std::ranges::any_of (ranges, [ip] (const Range& range) {
++	return (ip >> (32 - range.bits)) == (range.base >> (32 - range.bits));
++    });
++}
++
++bool isPrivateV6 (const in6_addr& ip) {
++    const auto* b = ip.s6_addr;
++    const auto v4At = [b] (const int i) {
++	return static_cast<uint32_t> (b[i]) << 24 | static_cast<uint32_t> (b[i + 1]) << 16
++	    | static_cast<uint32_t> (b[i + 2]) << 8 | static_cast<uint32_t> (b[i + 3]);
++    };
++
++    // IPv4 inside IPv6: mapped, and the 64:ff9b::/96 and 2002::/16 translations
++    if (IN6_IS_ADDR_V4MAPPED (&ip) || (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b)) {
++	return isPrivateV4 (v4At (12));
++    }
++
++    if (b[0] == 0x20 && b[1] == 0x02) {
++	return isPrivateV4 (v4At (2));
++    }
++
++    // the internet is 2000::/3, everything else is local, private, multicast or unused
++    return (b[0] & 0xe0) != 0x20;
++}
++} // namespace
++
++bool RequestPolicy::isPrivateHost (std::string host) {
++    if (host.starts_with ('[') && host.ends_with (']')) {
++	host = host.substr (1, host.size () - 2);
++    }
++
++    while (host.ends_with ('.')) {
++	host.pop_back ();
++    }
++
++    if (in_addr v4 {}; inet_pton (AF_INET, host.c_str (), &v4) == 1) {
++	return isPrivateV4 (ntohl (v4.s_addr));
++    }
++
++    if (in6_addr v6 {}; inet_pton (AF_INET6, host.c_str (), &v6) == 1) {
++	return isPrivateV6 (v6);
++    }
++
++    // names without a dot only exist on the home network
++    if (host.find ('.') == std::string::npos) {
++	return true;
++    }
++
++    static constexpr std::array suffixes
++	= { ".localhost", ".local", ".lan", ".home", ".internal", ".intranet", ".home.arpa", ".fritz.box", ".ts.net" };
++
++    return std::ranges::any_of (suffixes, [&host] (const char* suffix) { return host.ends_with (suffix); });
++}
++
++bool RequestPolicy::isAllowed (const std::string& scheme, const std::string& host, const std::string& own) {
++    if (scheme == own || scheme == "data" || scheme == "blob" || scheme == "about") {
++	return true;
++    }
++
++    return (scheme == "http" || scheme == "https") && !isPrivateHost (host);
++}
+diff --git a/src/WallpaperEngine/WebBrowser/CEF/RequestPolicy.h b/src/WallpaperEngine/WebBrowser/CEF/RequestPolicy.h
+new file mode 100644
+index 00000000..5ac9a4e6
+--- /dev/null
++++ b/src/WallpaperEngine/WebBrowser/CEF/RequestPolicy.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++#include <string>
++
++namespace WallpaperEngine::WebBrowser::CEF {
++/**
++ * What a web wallpaper may load: its own files and the internet. This computer, the home network and file:// are not
++ * its business, and web security alone would still let it send requests there.
++ */
++class RequestPolicy {
++public:
++    /** @param host as Chromium writes it: lower case, addresses in their normal form, IPv6 with or without brackets */
++    [[nodiscard]] static bool isPrivateHost (std::string host);
++    [[nodiscard]] static bool isAllowed (const std::string& scheme, const std::string& host, const std::string& own);
++};
++} // namespace WallpaperEngine::WebBrowser::CEF
+diff --git a/src/WallpaperEngine/WebBrowser/CEF/WPSchemeHandler.cpp b/src/WallpaperEngine/WebBrowser/CEF/WPSchemeHandler.cpp
+index 8f29be8c..217e5fcf 100644
+--- a/src/WallpaperEngine/WebBrowser/CEF/WPSchemeHandler.cpp
++++ b/src/WallpaperEngine/WebBrowser/CEF/WPSchemeHandler.cpp
+@@ -28,7 +28,18 @@ bool WPSchemeHandler::Open (CefRefPtr<CefRequest> request, bool& handle_request,
+     }
+ 
+     const std::string host = CefString (&parts.host);
+-    const std::string path = CefString (&parts.path);
++    // spaces and other letters arrive as %20; the asset locator refuses anything outside the wallpaper after this
++    const std::string path = CefURIDecode (
++	CefString (&parts.path), true,
++	static_cast<cef_uri_unescape_rule_t> (
++	    UU_SPACES | UU_PATH_SEPARATORS | UU_URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS
++	)
++    );
++
++    if (path.empty ()) {
++	return false;
++    }
++
+ 
+     const std::string file = path.substr (1);
+ 
+@@ -68,6 +79,10 @@ void WPSchemeHandler::GetResponseHeaders (
+ 
+     response->SetMimeType (this->m_mimeType);
+     response->SetStatus (200);
++    // web sockets never pass BrowserClient, and unencrypted ones are how local programs are reached
++    response->SetHeaderByName (
++	"Content-Security-Policy", "connect-src 'self' http: https: wss: data: blob:; object-src 'none'", true
++    );
+ 
+     // signals an unknown-length file
+     response_length = -1;

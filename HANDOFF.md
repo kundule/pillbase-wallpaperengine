@@ -3,7 +3,28 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-28, pkgrel 31: same engine as 30, licences added)
+## START HERE (2026-12-28, round 32: web wallpapers and covers, pkgrel 32)
+Source: ~/Ricelin/break-it-2026-12-27/engine.md, the web and MPRIS findings.
+- Chromium 135 -> 156 (CEF 156.0.35). 156 is an extended stable branch, it gets security fixes for longer. MOVE IT UP
+  REGULARLY: CEF_VERSION + CEF_KNOWN_SHA1 in CMakeLists.txt, https://cef-builds.spotifycdn.com/index.json. Newer releases
+  are .tar.xz (DownloadCEF.cmake).
+- Web security is on again, sites are isolated. BrowserClient asks RequestPolicy for every page, frame, file and
+  redirect: own files and the internet yes; this computer, home network, Tailscale, file:// and other schemes no.
+  Web sockets don't pass there: the wallpaper's files carry a Content-Security-Policy without ws:. A public name that
+  points at a local address is stopped by Chromium's own local network check. No popups.
+- http:// services still work (--allow-running-insecure-content). A site that doesn't allow other sites (CORS) can no
+  longer be read, a wallpaper that needs a program on this computer or plain ws:// doesn't work either.
+- Files with spaces or accents in their name load now (they never did).
+- Covers: only a regular file that is a picture, at most 20 MB and 8192 px a side; %20 in file:// is understood.
+- MPRIS messages are read by their real type: any program on the session bus could crash the engine before.
+- Check: S=<empty folder> tools/offscreen/web/check.sh <engine folder>. Package tested unpacked: web check and 8 starts pass;
+  hostile suites 157 of 159 (x_native_* as before). Load beside 31 (hidden screen, 30 fps): web Persona 5 34% of a core and 547 MB, was 25% and
+  451 MB. CEF no longer ships libEGL/libGLESv2, they are inside libcef.
+- pkgs/linux-wallpaperengine-git/dev was STALE (round 28) when this round began; the true source was fixes-2026-12-27/engine/dev.
+  This round's source is engine-web-2026-12-28/dev, and sound-layers.patch is always right.
+- Patch regen now includes CMakeModules: cd dev && git diff -- src/WallpaperEngine CMakeLists.txt CMakeModules > ../sound-layers.patch
+
+## Previous START HERE (2026-12-28, pkgrel 31: same engine as 30, licences added)
 - package () installs the licences of the engine, CEF, Chromium and the bundled libraries to /usr/share/licenses/. When upstream
   adds a library to src/External, add its licence there. No change to the engine itself.
 

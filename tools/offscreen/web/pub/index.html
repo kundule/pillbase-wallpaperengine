@@ -1,0 +1,8 @@
+<meta charset=utf-8><body style="background:#123;color:#fff;font:22px monospace;margin:20px"><pre id=o></pre><script>
+const R={},t=(k,f)=>{R[k]="...";Promise.race([Promise.resolve().then(f),new Promise((_,r)=>setTimeout(()=>r("timeout"),8000))]).then(v=>R[k]=String(v).slice(0,60),e=>R[k]="NO: "+String(e).slice(0,60)).then(()=>o.textContent=Object.entries(R).map(([k,v])=>k.padEnd(24)+v).join("\n"))};
+t("https api",()=>fetch("https://api.open-meteo.com/v1/forecast?latitude=0&longitude=0&current=temperature_2m").then(r=>r.text()));
+t("http api",()=>fetch("http://api.open-meteo.com/v1/forecast?latitude=0&longitude=0&current=temperature_2m").then(r=>r.text()));
+t("https image",()=>new Promise((a,b)=>{const i=new Image;i.onload=()=>a("loaded");i.onerror=()=>b("err");i.src="https://www.wikipedia.org/static/favicon/wikipedia.ico"}));
+t("site without cors",()=>fetch("https://www.wikipedia.org/").then(r=>r.text()));
+t("https frame",()=>new Promise(a=>{const f=document.createElement("iframe");f.onload=()=>a("loaded");f.src="https://example.com/";document.body.append(f)}));
+</script>

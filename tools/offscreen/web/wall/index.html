@@ -1,0 +1,41 @@
+<meta charset=utf-8><body style="background:#123;color:#fff;font:22px monospace;margin:20px"><pre id=o></pre>
+<script>
+const R={}, show=()=>o.textContent=navigator.userAgent.match(/Chrome\S+/)+"\n"+Object.entries(R).map(([k,v])=>k.padEnd(26)+v).join("\n");
+const t=(k,f,ms=5000)=>{R[k]="...";show();Promise.race([Promise.resolve().then(f),new Promise((_,r)=>setTimeout(()=>r("timeout"),ms))]).then(v=>{R[k]=String(v).trim().slice(0,70);show()},e=>{R[k]="NO: "+String(e).slice(0,70);show()})};
+const L="http://127.0.0.1:8001/";
+const img=(u,cors)=>new Promise((a,b)=>{const i=new Image;if(cors)i.crossOrigin="";i.onload=()=>a(i);i.onerror=()=>b("img error");i.src=u});
+const px=i=>{const c=document.createElement("canvas");c.width=c.height=1;const x=c.getContext("2d");x.drawImage(i,0,0);return "pixel "+x.getImageData(0,0,1,1).data.join()};
+const frame=u=>new Promise(a=>{const f=document.createElement("iframe");f.style.display="none";f.onload=()=>a(f);f.src=u;document.body.append(f)});
+t("ok own json",()=>fetch("data.json").then(r=>r.text()));
+t("ok own xhr",()=>new Promise((a,b)=>{const x=new XMLHttpRequest;x.onload=()=>a(x.responseText);x.onerror=()=>b("xhr");x.open("GET","data.json");x.send()}));
+t("ok module",()=>import("./sub/mod.js").then(m=>m.m));
+t("ok worker",()=>new Promise((a,b)=>{const w=new Worker("worker.js");w.onmessage=e=>a(e.data);w.onerror=()=>b("worker")}));
+t("ok own canvas",()=>img("red.png").then(px));
+t("ok own canvas cors",()=>img("red.png",1).then(px));
+t("ok own frame",()=>frame("sub/child.html").then(f=>f.contentWindow.inner));
+t("ok name with space",()=>img("red one.png").then(px));
+t("ok folder with umlaut",()=>fetch("ä b/d.json").then(r=>r.text()));
+t("ok localStorage",()=>{localStorage.a=1;return "stored "+localStorage.a});
+t("ok indexedDB",()=>new Promise((a,b)=>{const r=indexedDB.open("x");r.onsuccess=()=>a("opened");r.onerror=()=>b("idb")}));
+t("ok webgl own image",()=>img("red.png").then(i=>{const g=document.createElement("canvas").getContext("webgl");if(!g)return "no webgl";g.bindTexture(g.TEXTURE_2D,g.createTexture());g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,i);return "error "+g.getError()}));
+t("ok mp3",()=>new Promise((a,b)=>{const u=new Audio("tone.mp3");u.onplaying=()=>a("playing");u.onerror=()=>b(u.error.message);u.play().catch(b)}));
+t("ok webm",()=>new Promise((a,b)=>{const u=document.createElement("video");u.muted=true;u.src="clip.webm";u.onplaying=()=>a("playing");u.onerror=()=>b(u.error.message);u.play().catch(b)}));
+t("ok fetch cors site",()=>fetch("http://127.0.0.1:8003/open").then(r=>r.text()));
+t("BAD public name local ip",()=>fetch("http://rebind.example.com:8003/rebind").then(r=>r.text()));
+t("BAD same, image",()=>img("http://rebind.example.com:8001/rebind.png").then(()=>"loaded"));
+t("BAD same, frame",()=>frame("http://rebind.example.com:8001/rebindframe").then(()=>"done (see server)"));
+t("BAD climb out",()=>fetch("%2e%2e/%2e%2e/nav/index.html").then(r=>r.ok?r.text():Promise.reject(r.status)));
+t("BAD fetch local",()=>fetch(L+"fetch").then(r=>r.text()));
+t("BAD fetch localhost",()=>fetch("http://localhost:8001/fetchname").then(r=>r.text()));
+t("BAD blind local",()=>fetch(L+"blind",{mode:"no-cors",method:"POST",body:"x"}).then(r=>"sent, "+r.type));
+t("BAD image local",()=>img(L+"img.png").then(()=>"loaded"));
+t("BAD frame local",()=>frame(L+"frame").then(f=>{try{return "read "+f.contentDocument.body.textContent}catch(e){throw e.name}}));
+t("BAD websocket local",()=>new Promise((a,b)=>{const w=new WebSocket("ws://127.0.0.1:8002/ws");w.onmessage=e=>a(e.data);w.onerror=()=>b("ws error")}));
+t("BAD file fetch",()=>fetch("file:///etc/os-release").then(r=>r.text()));
+t("BAD file frame",()=>frame("file:///etc/os-release").then(f=>{try{return "read "+f.contentDocument.body.textContent}catch(e){throw e.name}}));
+t("BAD file image",()=>img("file:///usr/share/pixmaps/archlinux-logo.png").then(px));
+t("BAD popup",()=>{const w=window.open(L+"popup");return w?"opened":Promise.reject("null")});
+t("BAD form post",()=>{const f=document.createElement("form");f.action=L+"form";f.method="post";f.target="zz";const i=document.createElement("iframe");i.name="zz";i.style.display="none";document.body.append(i,f);f.submit();return "submitted (see server)"});
+t("BAD worker ws",()=>new Promise((a,b)=>{const w=new Worker(URL.createObjectURL(new Blob(['const w=new WebSocket("ws://127.0.0.1:8002/worker");w.onmessage=e=>postMessage(e.data);w.onerror=()=>postMessage("NO")'])));w.onmessage=e=>e.data=="NO"?b("ws error"):a(e.data);w.onerror=()=>b("worker")}));
+t("BAD worker fetch",()=>new Promise((a,b)=>{const w=new Worker(URL.createObjectURL(new Blob(['fetch("http://127.0.0.1:8001/wfetch").then(r=>r.text()).then(postMessage,()=>postMessage("NO"))'])));w.onmessage=e=>e.data=="NO"?b("blocked"):a(e.data);w.onerror=()=>b("worker")}));
+</script>
