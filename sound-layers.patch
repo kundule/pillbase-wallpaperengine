@@ -980,7 +980,7 @@ index d20f0e3..451389c 100644
  JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
  /* set the [IsHTMLDDA] internal slot */
 diff --git a/src/WallpaperEngine/Application/ApplicationContext.cpp b/src/WallpaperEngine/Application/ApplicationContext.cpp
-index e86f750b..8091b6ef 100644
+index e86f750b..84816a95 100644
 --- a/src/WallpaperEngine/Application/ApplicationContext.cpp
 +++ b/src/WallpaperEngine/Application/ApplicationContext.cpp
 @@ -510,6 +510,10 @@ void ApplicationContext::loadSettingsFromArgv () {
@@ -994,7 +994,24 @@ index e86f750b..8091b6ef 100644
      performanceGroup.add_argument ("--fullscreen-pause-ignore-appid")
  	.help ("Wayland only: ignore fullscreen windows whose app_id contains this value (repeatable)")
  	.action ([this] (const std::string& value) -> void {
-@@ -580,6 +584,76 @@ void ApplicationContext::loadSettingsFromArgv () {
+@@ -537,6 +541,16 @@ void ApplicationContext::loadSettingsFromArgv () {
+ 	.flag ()
+ 	.action ([this] (const std::string& value) -> void { this->settings.audio.automute = false; });
+ 
++    audioGroup.add_argument ("--sound-hold-file")
++	.help ("Hold the sound of the outputs named in this file (one per line, * for all) while their pictures go on; "
++	       "re-read whenever it changes")
++	.store_into (this->settings.audio.holdFile);
++
++    audioGroup.add_argument ("--sound-status-dir")
++	.help ("Keep a file named after each output in this folder: 1 while its wallpaper has a sound to play, held or "
++	       "not, else 0")
++	.store_into (this->settings.audio.statusDir);
++
+     audioGroup.add_argument ("--no-audio-processing")
+ 	.help ("Disables audio processing for backgrounds")
+ 	.flag ()
+@@ -580,6 +594,76 @@ void ApplicationContext::loadSettingsFromArgv () {
  	.flag ()
  	.action ([this] (const std::string& value) -> void { this->settings.mouse.disableparallax = true; });
  
@@ -1071,7 +1088,7 @@ index e86f750b..8091b6ef 100644
      configurationGroup.add_argument ("-l", "--list-properties")
  	.help ("List all the available properties and their configuration")
  	.flag ()
-@@ -668,8 +742,10 @@ void ApplicationContext::loadSettingsFromArgv () {
+@@ -668,8 +752,10 @@ void ApplicationContext::loadSettingsFromArgv () {
  	}
  
  	this->settings.audio.volume = std::max (0, std::min (this->settings.audio.volume, 128));
@@ -1084,7 +1101,7 @@ index e86f750b..8091b6ef 100644
  	// use std::cout on this in case logging is disabled, this way it's easy to look at what is running
  	std::stringbuf buffer;
 diff --git a/src/WallpaperEngine/Application/ApplicationContext.h b/src/WallpaperEngine/Application/ApplicationContext.h
-index 6a73fe92..620981fd 100644
+index 6a73fe92..4e6752e8 100644
 --- a/src/WallpaperEngine/Application/ApplicationContext.h
 +++ b/src/WallpaperEngine/Application/ApplicationContext.h
 @@ -127,6 +127,11 @@ public:
@@ -1099,7 +1116,18 @@ index 6a73fe92..620981fd 100644
  	    /** Render debugging switches for scene compatibility work */
  	    struct {
  		bool baseOnly;
-@@ -174,6 +179,37 @@ public:
+@@ -162,6 +167,10 @@ public:
+ 	    bool automute;
+ 	    /** If audio processing can be enabled or not */
+ 	    bool audioprocessing;
++	    /** Names the outputs whose sound is held, re-read whenever it changes */
++	    std::string holdFile;
++	    /** Gets a file per output that says whether its wallpaper has something to hear */
++	    std::string statusDir;
+ 	} audio;
+ 
+ 	/**
+@@ -174,6 +183,37 @@ public:
  	    bool disableparallax;
  	} mouse;
  
@@ -1137,7 +1165,7 @@ index 6a73fe92..620981fd 100644
  	/**
  	 * Screenshot settings
  	 */
-@@ -206,6 +242,7 @@ public:
+@@ -206,6 +246,7 @@ public:
              .pauseOnFullscreen = true,
              .pauseOnFullscreenOnlyWhenActive = false,
              .fullscreenPauseIgnoreAppIds = {},
@@ -1145,7 +1173,14 @@ index 6a73fe92..620981fd 100644
              .debug = {
                  .baseOnly = false,
                  .noSolidFinal = false,
-@@ -233,6 +270,21 @@ public:
+@@ -228,11 +269,28 @@ public:
+             .volume = 15,
+             .automute = true,
+             .audioprocessing = true,
++            .holdFile = "",
++            .statusDir = "",
+         },
+         .mouse = {
              .enabled = true,
              .disableparallax = false,
          },
@@ -1168,21 +1203,23 @@ index 6a73fe92..620981fd 100644
              .take = false,
              .delay = 5,
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..35452aca 100644
+index c9107afc..a367d1b9 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-@@ -25,6 +25,10 @@
+@@ -25,6 +25,12 @@
  #include <algorithm>
  #include <climits>
  #include <numeric>
 +#include <array>
++#include <filesystem>
 +#include <fstream>
++#include <ranges>
 +#include <set>
 +#include <sys/stat.h>
  #include <unistd.h>
  #define STB_IMAGE_WRITE_IMPLEMENTATION
  #include <stb_image_write.h>
-@@ -71,6 +75,17 @@ WallpaperApplication::WallpaperApplication (ApplicationContext& context) : m_con
+@@ -71,6 +77,17 @@ WallpaperApplication::WallpaperApplication (ApplicationContext& context) : m_con
  }
  
  void WallpaperApplication::initializeSubsystems () {
@@ -1200,7 +1237,7 @@ index c9107afc..35452aca 100644
      // initialize player dbus (update every 2 seconds)
      m_mediaSource = std::make_unique<WallpaperEngine::Media::DBusMediaSource> (std::chrono::milliseconds (2000));
  }
-@@ -225,7 +240,8 @@ void WallpaperApplication::loadBackgrounds () {
+@@ -225,7 +242,8 @@ void WallpaperApplication::loadBackgrounds () {
  
  ProjectUniquePtr WallpaperApplication::loadBackground (const std::string& bg) {
      auto container = this->setupAssetLocator (bg);
@@ -1210,7 +1247,7 @@ index c9107afc..35452aca 100644
  
      // when a background is loaded, reset the screenshot variables
      // this allows taking screenshots after a background changes
-@@ -348,7 +364,7 @@ bool WallpaperApplication::preflightWallpaper (const std::string& path) {
+@@ -348,7 +366,7 @@ bool WallpaperApplication::preflightWallpaper (const std::string& path) {
      try {
  	// avoid mutating state, just ensure project.json parses
  	auto container = this->setupAssetLocator (path);
@@ -1219,7 +1256,7 @@ index c9107afc..35452aca 100644
  	if (!json.contains ("type") || !json.contains ("file")) {
  	    sLog.error ("Preflight failed for ", path, ": missing required fields");
  	    return false;
-@@ -575,7 +591,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
+@@ -575,7 +593,7 @@ void WallpaperApplication::takeScreenshot (const std::filesystem::path& filename
  
  	// bind the wallpaper's FBO to read from it directly
  	// this is more reliable than the default framebuffer on some drivers (NVIDIA/Wayland)
@@ -1228,7 +1265,15 @@ index c9107afc..35452aca 100644
  
  	// ensure rendering is complete before reading
  	glFinish ();
-@@ -857,11 +873,16 @@ void WallpaperApplication::render () {
+@@ -826,6 +844,7 @@ void WallpaperApplication::setup () {
+     this->setupOutput ();
+     this->setupAudio ();
+     this->prepareOutputs ();
++    this->updateSound ();
+     this->setupOpenGLDebugging ();
+ 
+     if (this->m_context.settings.general.dumpStructure) {
+@@ -857,11 +876,17 @@ void WallpaperApplication::render () {
      static struct tm* timeinfo;
  
      if (this->m_isPaused) {
@@ -1242,13 +1287,14 @@ index c9107afc..35452aca 100644
 +	}
 +	if (this->updatePausedOutputs () && this->m_context.state.general.keepRunning) {
 +	    this->m_renderContext->tickPaused ();
++	    this->updateSound ();
  	    return;
  	}
 -	m_renderContext->setPause (false);
  
  	// account for paused duration in playlist timers
  	const auto pausedNow = std::chrono::steady_clock::now ();
-@@ -927,14 +948,14 @@ void WallpaperApplication::render () {
+@@ -927,17 +952,18 @@ void WallpaperApplication::render () {
  	    }
  	}
  #endif /* DEMOMODE */
@@ -1267,7 +1313,20 @@ index c9107afc..35452aca 100644
      }
  
      this->updatePlaylists ();
-@@ -958,6 +979,28 @@ void WallpaperApplication::cleanup () {
++    this->updateSound ();
+ 
+     if (!this->m_context.settings.screenshot.take || this->m_screenShotTaken == true) {
+ 	return;
+@@ -954,10 +980,37 @@ void WallpaperApplication::render () {
+ void WallpaperApplication::cleanup () {
+     sLog.out ("Stopping");
+ 
++    for (const auto& output : this->m_soundStatus | std::views::keys) {
++	std::error_code error;
++	std::filesystem::remove (std::filesystem::path (this->m_context.settings.audio.statusDir) / output, error);
++    }
++
+ #if DEMOMODE
      close_encoder ();
  #endif /* DEMOMODE */
  
@@ -1296,31 +1355,29 @@ index c9107afc..35452aca 100644
      SDL_Quit ();
  }
  
-@@ -969,14 +1012,91 @@ void WallpaperApplication::show () {
+@@ -969,14 +1022,144 @@ void WallpaperApplication::show () {
      cleanup ();
  }
  
-+void WallpaperApplication::readPauseFile () {
-+    const auto& path = this->m_context.settings.render.pauseFile;
-+
++void WallpaperApplication::OutputList::read (const std::string& path) {
 +    if (path.empty ()) {
 +	return;
 +    }
 +
 +    struct stat st {};
-+    std::array<int64_t, 4> stamp { -1, -1, -1, -1 };
++    std::array<int64_t, 4> current { -1, -1, -1, -1 };
 +
 +    if (stat (path.c_str (), &st) == 0) {
-+	stamp = { static_cast<int64_t> (st.st_ino), static_cast<int64_t> (st.st_size),
++	current = { static_cast<int64_t> (st.st_ino), static_cast<int64_t> (st.st_size),
 +		  static_cast<int64_t> (st.st_mtim.tv_sec), static_cast<int64_t> (st.st_mtim.tv_nsec) };
 +    }
 +
-+    if (stamp == this->m_pauseFileStamp) {
++    if (current == this->stamp) {
 +	return;
 +    }
 +
-+    this->m_pauseFileStamp = stamp;
-+    this->m_filePausedOutputs.clear ();
++    this->stamp = current;
++    this->names.clear ();
 +
 +    std::ifstream file (path);
 +    std::string line;
@@ -1330,16 +1387,71 @@ index c9107afc..35452aca 100644
 +	const auto end = line.find_last_not_of (" \t\r");
 +
 +	if (begin != std::string::npos) {
-+	    this->m_filePausedOutputs.insert (line.substr (begin, end - begin + 1));
++	    this->names.insert (line.substr (begin, end - begin + 1));
 +	}
++    }
++}
++
++void WallpaperApplication::updateSound () {
++    const auto& audio = this->m_context.settings.audio;
++
++    if (audio.holdFile.empty () && audio.statusDir.empty ()) {
++	return;
++    }
++
++    this->m_heldOutputs.read (audio.holdFile);
++
++    // one wallpaper can span several outputs: it is held once all of them are
++    std::map<Render::CWallpaper*, bool> held;
++
++    for (const auto& [output, wallpaper] : this->m_renderContext->getWallpapers ()) {
++	const bool hold = this->m_heldOutputs.contains (output);
++	const auto [entry, added] = held.try_emplace (wallpaper.get (), hold);
++	entry->second = entry->second && hold;
++    }
++
++    for (const auto& [wallpaper, hold] : held) {
++	wallpaper->setSoundHeld (hold);
++    }
++
++    if (audio.statusDir.empty ()) {
++	return;
++    }
++
++    for (const auto& [output, wallpaper] : this->m_renderContext->getWallpapers ()) {
++	const bool sound = wallpaper->hasSound ();
++	const auto [entry, added] = this->m_soundStatus.try_emplace (output, sound);
++
++	if (added || entry->second != sound) {
++	    entry->second = sound;
++	    this->writeSoundStatus (output, sound);
++	}
++    }
++}
++
++void WallpaperApplication::writeSoundStatus (const std::string& output, bool sound) const {
++    // the name comes from the compositor or the command line and has to stay inside the folder
++    if (output.empty () || output.front () == '.' || output.find ('/') != std::string::npos) {
++	return;
++    }
++
++    const std::filesystem::path folder = this->m_context.settings.audio.statusDir;
++    const auto draft = folder / ("." + output + "." + std::to_string (getpid ()));
++    std::error_code error;
++
++    std::ofstream (draft) << (sound ? "1\n" : "0\n");
++    std::filesystem::rename (draft, folder / output, error);
++
++    if (error) {
++	sLog.error ("Cannot write the sound status of ", output, ": ", error.message ());
 +    }
 +}
 +
 +bool WallpaperApplication::updatePausedOutputs () {
 +    std::set<std::string> wanted = this->m_fullScreenDetector->fullscreenOutputs ();
 +
-+    this->readPauseFile ();
-+    wanted.insert (this->m_filePausedOutputs.begin (), this->m_filePausedOutputs.end ());
++    this->m_pausedOutputs.read (this->m_context.settings.render.pauseFile);
++    wanted.insert (this->m_pausedOutputs.names.begin (), this->m_pausedOutputs.names.end ());
 +
 +    const bool all = wanted.contains ("*");
 +    // an output must have run a few seconds first, so a wallpaper that starts covered never freezes on its
@@ -1390,7 +1502,7 @@ index c9107afc..35452aca 100644
  
  const std::map<std::string, ProjectUniquePtr>& WallpaperApplication::getBackgrounds () const {
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.h b/src/WallpaperEngine/Application/WallpaperApplication.h
-index 1d1302a9..5e08a5c1 100644
+index 1d1302a9..047ecf2f 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.h
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.h
 @@ -1,6 +1,10 @@
@@ -1413,12 +1525,33 @@ index 1d1302a9..5e08a5c1 100644
  
      /**
       * Prepares the application for rendering.
-@@ -152,6 +158,13 @@ private:
+@@ -44,7 +50,7 @@ public:
+     /**
+      * Cleans up all the resources used by the application.
+      */
+-    static void cleanup ();
++    void cleanup ();
+     /**
+      * Shows the application until it's closed
+      */
+@@ -152,6 +158,25 @@ private:
  
      void initializePlaylists ();
      void updatePlaylists ();
-+    /** Re-reads --pause-file when it changed (inode, size or mtime) */
-+    void readPauseFile ();
++    /** A file that names outputs, one per line */
++    struct OutputList {
++	std::array<int64_t, 4> stamp { -1, -1, -1, -1 };
++	std::set<std::string> names {};
++
++	/** Re-reads the file when it changed (inode, size or mtime) */
++	void read (const std::string& path);
++	[[nodiscard]] bool contains (const std::string& name) const {
++	    return this->names.contains (name) || this->names.contains ("*");
++	}
++    };
++    /** Holds the sound of the outputs in --sound-hold-file and keeps --sound-status-dir up to date */
++    void updateSound ();
++    void writeSoundStatus (const std::string& output, bool sound) const;
 +    /**
 +     * Pauses the outputs showing a fullscreen window or named in --pause-file and resumes the rest
 +     * @return true when every output is paused
@@ -1427,12 +1560,14 @@ index 1d1302a9..5e08a5c1 100644
      void advancePlaylist (
  	const std::string& screen, ActivePlaylist& playlist, const std::chrono::steady_clock::time_point& now
      );
-@@ -181,6 +194,8 @@ private:
+@@ -181,6 +206,10 @@ private:
      bool m_screenShotTaken = false;
      uint32_t m_nextFrameScreenshot = 0;
      std::chrono::steady_clock::time_point m_pauseStart {};
-+    std::array<int64_t, 4> m_pauseFileStamp { -1, -1, -1, -1 };
-+    std::set<std::string> m_filePausedOutputs {};
++    OutputList m_pausedOutputs {};
++    OutputList m_heldOutputs {};
++    /** what --sound-status-dir says now */
++    std::map<std::string, bool> m_soundStatus {};
      GLuint m_destinationFramebuffer = 0;
  };
  } // namespace WallpaperEngine::Application
@@ -4716,10 +4851,10 @@ index d0f7eabb..fa129b88 100644
  }
  
 diff --git a/src/WallpaperEngine/Render/CWallpaper.h b/src/WallpaperEngine/Render/CWallpaper.h
-index 87b2b07e..d18f77a8 100644
+index 87b2b07e..c9faf335 100644
 --- a/src/WallpaperEngine/Render/CWallpaper.h
 +++ b/src/WallpaperEngine/Render/CWallpaper.h
-@@ -59,6 +59,11 @@ public:
+@@ -59,6 +59,16 @@ public:
       */
      virtual void setPause (bool newState);
  
@@ -4728,10 +4863,15 @@ index 87b2b07e..d18f77a8 100644
 +     */
 +    virtual void tickPaused () { }
 +
++    /** Another output's wallpaper has the sound, or this one is muted: the picture goes on without sound */
++    virtual void setSoundHeld (bool held) { }
++    /** Whether there is something to hear, held or not */
++    [[nodiscard]] virtual bool hasSound () const { return false; }
++
      /**
       * @return The container to resolve files for this wallpaper
       */
-@@ -78,6 +83,9 @@ public:
+@@ -78,6 +88,9 @@ public:
       * @return The scene's framebuffer
       */
      [[nodiscard]] virtual GLuint getWallpaperFramebuffer () const;
@@ -4741,7 +4881,7 @@ index 87b2b07e..d18f77a8 100644
      /**
       * @return The scene's texture
       */
-@@ -175,6 +183,28 @@ private:
+@@ -175,6 +188,28 @@ private:
      GLuint m_shader = GL_NONE;
      // shader variables
      GLint g_Texture0 = GL_NONE;
@@ -6525,10 +6665,10 @@ index f9c835c2..0304e6d6 100644
      std::shared_ptr<const TextureProvider> m_texture = nullptr;
      const Material& m_material;
 diff --git a/src/WallpaperEngine/Render/Objects/CSound.cpp b/src/WallpaperEngine/Render/Objects/CSound.cpp
-index 53dd352e..121f75fc 100644
+index 53dd352e..bf4f7e9c 100644
 --- a/src/WallpaperEngine/Render/Objects/CSound.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CSound.cpp
-@@ -1,18 +1,35 @@
+@@ -1,18 +1,57 @@
  #include <SDL.h>
  
 +#include <algorithm>
@@ -6540,21 +6680,43 @@ index 53dd352e..121f75fc 100644
  
  #include "WallpaperEngine/FileSystem/Container.h"
 +#include "WallpaperEngine/Render/Wallpapers/CScene.h"
++#include "WallpaperEngine/Scripting/ScriptEngine.h"
  
  using namespace WallpaperEngine::Render::Objects;
  
- CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) : CObject (scene, sound), m_sound (sound) {
-+    if (this->m_sound.volume != nullptr && this->m_sound.volume->value != nullptr) {
-+	this->m_volume = this->m_sound.volume->value->getFloat ();
+-CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) : CObject (scene, sound), m_sound (sound) {
++CSound::CSound (Wallpapers::CScene& scene, const Sound& sound) :
++    CObject (scene, sound), ScriptableObject (scene, sound, false), m_held (scene.isSoundHeld ()), m_sound (sound) {
++    auto* volume = this->m_sound.volume != nullptr ? this->m_sound.volume->value.get () : nullptr;
++
++    if (volume != nullptr) {
++	this->m_volume = volume->getFloat ();
++	// scripts, keyframes and other layers' scripts all change the value itself
++	this->m_volumeListener = volume->listen ([this] (const DynamicValue& value, DynamicValue::UpdateSource) {
++	    if (value.getFloat () != this->m_volume) {
++		this->m_volume = value.getFloat ();
++		this->applyGain ();
++	    }
++	});
 +    }
 +
      if (this->getContext ().getApp ().getContext ().settings.audio.enabled) {
  	this->load ();
      }
++
++    // last: this runs the script's module, which can already reach this layer
++    if (volume != nullptr) {
++	this->registerProperty ("volume", *volume);
++    }
  }
  
--CSound::~CSound () {
-+CSound::~CSound () { this->release (); }
+ CSound::~CSound () {
++    if (this->m_volumeListener) {
++	this->m_volumeListener ();
++    }
++
++    this->release ();
++}
 +
 +void CSound::release () {
 +    this->m_playing = false;
@@ -6565,7 +6727,7 @@ index 53dd352e..121f75fc 100644
      // free all the sound buffers and streams
      for (const auto& stream : this->m_audioStreams) {
  	this->getScene ().getAudioContext ().removeStream (stream.first);
-@@ -23,15 +40,170 @@ CSound::~CSound () {
+@@ -23,15 +62,203 @@ CSound::~CSound () {
  }
  
  void CSound::load () {
@@ -6596,14 +6758,11 @@ index 53dd352e..121f75fc 100644
 +
 +    if (playlist) {
 +	this->shuffleOrder ();
-     }
++    }
 +
 +    this->m_playing = !this->m_sound.startsilent;
 +
-+    if (auto* stream = this->currentStream (); stream != nullptr) {
-+	stream->setPaused (!this->m_playing);
-+    }
-+
++    this->applyPause ();
 +    this->applyGain ();
 +}
 +
@@ -6614,7 +6773,7 @@ index 53dd352e..121f75fc 100644
 +    this->m_order.resize (this->m_tracks.size ());
 +    for (size_t i = 0; i < this->m_order.size (); i++) {
 +	this->m_order [i] = i;
-+    }
+     }
 +
 +    std::ranges::shuffle (this->m_order, this->m_rng);
 +
@@ -6641,6 +6800,18 @@ index 53dd352e..121f75fc 100644
  void CSound::render () { }
 +
 +bool CSound::tick () {
++    if (!this->m_ready) {
++	const auto script = this->getProperties ().find ("volume");
++
++	if (script != this->getProperties ().end ()
++	    && this->getScene ().getScriptEngine ().isWaitingToStart (script->second.key)) {
++	    return true;
++	}
++
++	this->m_ready = true;
++	this->applyPause ();
++    }
++
 +    auto* stream = this->currentStream ();
 +
 +    if (!this->m_playing || stream == nullptr) {
@@ -6670,7 +6841,9 @@ index 53dd352e..121f75fc 100644
 +	 * A single looping track that a script picked for a "random" user property (Persona's music) ends and lets
 +	 * the script pick again, instead of repeating the same song forever. Anything else keeps looping gaplessly.
 +	 */
-+	const bool reroll = this->m_sound.startsilent && this->getScene ().getScriptEngine ().hasRandomProperties ();
++	const bool picked = this->m_sound.startsilent
++	    || (this->m_sound.volume != nullptr && this->m_sound.volume->value->getScriptSource ().has_value ());
++	const bool reroll = picked && this->getScene ().getScriptEngine ().hasRandomProperties ();
 +
 +	if (stream->isHoldAtEnd () != reroll) {
 +	    stream->setHoldAtEnd (reroll);
@@ -6704,16 +6877,13 @@ index 53dd352e..121f75fc 100644
 +	this->shuffleOrder ();
 +    }
 +
-+    this->currentStream ()->setPaused (false);
++    this->applyPause ();
 +    return false;
 +}
 +
 +void CSound::play () {
 +    this->m_playing = true;
-+
-+    if (auto* stream = this->currentStream (); stream != nullptr) {
-+	stream->setPaused (false);
-+    }
++    this->applyPause ();
 +}
 +
 +void CSound::stop () {
@@ -6726,33 +6896,67 @@ index 53dd352e..121f75fc 100644
 +
 +bool CSound::isPlaying () const { return this->m_playing; }
 +
++void CSound::setHeld (bool held) {
++    if (this->m_held == held) {
++	return;
++    }
++
++    this->m_held = held;
++    this->applyPause ();
++}
++
++bool CSound::isAudible () const {
++    const auto* stream = this->currentStream ();
++    return this->m_ready && this->m_playing && stream != nullptr && stream->isInitialized () && stream->getGain () > 0.0f;
++}
++
++void CSound::applyPause () const {
++    if (auto* stream = this->currentStream (); stream != nullptr) {
++	stream->setPaused (!this->m_playing || !this->m_ready || this->m_held);
++    }
++}
++
 +void CSound::setVolume (float volume) {
-+    this->m_volume = volume;
-+    this->applyGain ();
++    if (this->m_sound.volume != nullptr && this->m_sound.volume->value != nullptr) {
++	// the listener above takes it from there, and a script on the volume gets it as its value
++	this->m_sound.volume->value->update (volume, DynamicValue::UpdateSource::Script);
++    }
 +}
 +
 +float CSound::getVolume () const { return this->m_volume; }
 +
 +void CSound::applyGain () {
++    // scripts can hand over anything, and the mixer turns it into a whole number
++    const float gain = this->m_volume > 0.0f ? std::min (this->m_volume, 8.0f) : 0.0f;
++
 +    for (const auto& stream : this->m_audioStreams | std::views::values) {
-+	stream->setGain (this->m_volume);
++	stream->setGain (gain);
 +    }
 +}
 diff --git a/src/WallpaperEngine/Render/Objects/CSound.h b/src/WallpaperEngine/Render/Objects/CSound.h
-index b056412b..01e09e4c 100644
+index b056412b..d9edb931 100644
 --- a/src/WallpaperEngine/Render/Objects/CSound.h
 +++ b/src/WallpaperEngine/Render/Objects/CSound.h
-@@ -3,6 +3,9 @@
+@@ -2,6 +2,11 @@
+ 
  #include "WallpaperEngine/Audio/AudioStream.h"
  #include "WallpaperEngine/Render/CObject.h"
- 
++#include "WallpaperEngine/Scripting/ScriptableObject.h"
++
++#include <functional>
 +#include <random>
 +#include <vector>
-+
+ 
  using namespace WallpaperEngine;
  
- namespace WallpaperEngine::Render::Wallpapers {
-@@ -18,12 +21,42 @@ public:
+@@ -12,18 +17,62 @@ class CScene;
+ namespace WallpaperEngine::Render::Objects {
+ using namespace WallpaperEngine::Data::Model;
+ 
+-class CSound final : public CObject {
++class CSound final : public Scripting::ScriptableObject {
+ public:
+     CSound (Wallpapers::CScene& scene, const Sound& sound);
      ~CSound () override;
  
      void render () override;
@@ -6762,6 +6966,11 @@ index b056412b..01e09e4c 100644
 +     */
 +    /** @return True when a sound that plays once just ended: scripts that asked isPlaying () now get another answer */
 +    bool tick ();
++
++    /** Another output's wallpaper has the sound: everything goes on as before, but the current song stands still */
++    void setHeld (bool held);
++    /** Whether this layer has something to hear now, held or not */
++    [[nodiscard]] bool isAudible () const;
 +
 +    /** Scene-script control, as SoundLayer.play() / stop() / pause() / isPlaying() */
 +    void play ();
@@ -6779,6 +6988,8 @@ index b056412b..01e09e4c 100644
  
  private:
 +    void applyGain ();
++    /** Lets the current track run or stand still, whichever the state below asks for */
++    void applyPause () const;
 +    /** playlist: shuffle the play order, avoiding an immediate repeat of the track that just played */
 +    void shuffleOrder ();
 +    [[nodiscard]] Audio::AudioStream* currentStream () const;
@@ -6791,7 +7002,14 @@ index b056412b..01e09e4c 100644
 +    std::vector<size_t> m_order = {};
 +    size_t m_orderPosition = 0;
 +    bool m_playing = false;
++    /**
++     * Nothing is heard before the first tick (), and before the script on the volume ran once. Persona 4's and
++     * Samurai's songs all start by themselves, and that script stops each one that was not picked.
++     */
++    bool m_ready = false;
++    bool m_held = false;
 +    float m_volume = 1.0f;
++    std::function<void ()> m_volumeListener;
  
      const Sound& m_sound;
  };
@@ -9401,7 +9619,7 @@ index 00000000..c82dd699
 +};
 +} // namespace WallpaperEngine::Render
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
-index ab63d78e..d2c36602 100644
+index ab63d78e..12e60738 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 @@ -10,8 +10,15 @@
@@ -9564,7 +9782,7 @@ index ab63d78e..d2c36602 100644
      // update main textures for images
      for (const auto& cur : this->m_objectsByRenderOrder) {
  	if (!cur->is<Objects::CImage> ()) {
-@@ -361,11 +400,33 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
+@@ -361,11 +400,53 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
  	if (std::ranges::find (debug.skipObjects, cur->getId ()) != debug.skipObjects.end ()) {
  	    continue;
  	}
@@ -9588,6 +9806,26 @@ index ab63d78e..d2c36602 100644
 +    return ended;
 +}
 +
++void CScene::setSoundHeld (bool held) {
++    if (this->m_soundHeld == held) {
++	return;
++    }
++
++    this->m_soundHeld = held;
++
++    for (const auto& cur : this->m_objects | std::views::values) {
++	if (cur->is<Objects::CSound> ()) {
++	    cur->as<Objects::CSound> ()->setHeld (held);
++	}
++    }
++}
++
++bool CScene::hasSound () const {
++    return std::ranges::any_of (this->m_objects | std::views::values, [] (const auto* cur) {
++	return cur->template is<Objects::CSound> () && cur->template as<Objects::CSound> ()->isAudible ();
++    });
++}
++
 +void CScene::tickPaused () {
 +    // scripts stand still while nothing is drawn, but a music player has to hear that its song is over
 +    if (this->tickSounds ()) {
@@ -9598,7 +9836,7 @@ index ab63d78e..d2c36602 100644
  void CScene::updateMouse (const glm::ivec4& viewport) {
      // update virtual mouse position first
      const glm::dvec2 position = this->getContext ().getInputContext ().getMouseInput ().position ();
-@@ -393,6 +454,49 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
+@@ -393,6 +474,49 @@ void CScene::updateMouse (const glm::ivec4& viewport) {
  
      this->m_mousePosition.x = this->m_mousePositionNormalized.x;
      this->m_mousePosition.y = uvs.vstart + mouseY * (uvs.vend - uvs.vstart);
@@ -9648,7 +9886,7 @@ index ab63d78e..d2c36602 100644
  }
  
  const Scene& CScene::getScene () const { return *this->getWallpaperData ().as<Scene> (); }
-@@ -425,7 +529,228 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
+@@ -425,7 +549,228 @@ const glm::vec2* CScene::getParallaxDisplacement () const { return &this->m_para
  
  const std::vector<CObject*>& CScene::getObjectsByRenderOrder () const { return this->m_objectsByRenderOrder; }
  
@@ -9878,7 +10116,7 @@ index ab63d78e..d2c36602 100644
 +    return true;
 +}
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.h b/src/WallpaperEngine/Render/Wallpapers/CScene.h
-index 9e12f3f2..e38e681c 100644
+index 9e12f3f2..093197e3 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.h
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.h
 @@ -1,7 +1,9 @@
@@ -9891,7 +10129,7 @@ index 9e12f3f2..e38e681c 100644
  #include "WallpaperEngine/Render/CWallpaper.h"
  #include "WallpaperEngine/Scripting/ScriptEngine.h"
  
-@@ -40,12 +42,49 @@ public:
+@@ -40,12 +42,53 @@ public:
      const glm::vec2* getMousePosition () const;
      const glm::vec2* getMousePositionLast () const;
      const glm::vec2* getMousePositionNormalized () const;
@@ -9933,6 +10171,10 @@ index 9e12f3f2..e38e681c 100644
 +
 +    /** Sound playlists play on while nothing is drawn */
 +    void tickPaused () override;
++
++    void setSoundHeld (bool held) override;
++    [[nodiscard]] bool isSoundHeld () const { return this->m_soundHeld; }
++    [[nodiscard]] bool hasSound () const override;
  
  protected:
 +    /** Moves sound playlists to their next track; independent of visibility and render order */
@@ -9941,7 +10183,7 @@ index 9e12f3f2..e38e681c 100644
      void renderFrame (const glm::ivec4& viewport) override;
      void updateMouse (const glm::ivec4& viewport);
  
-@@ -56,17 +95,44 @@ private:
+@@ -56,17 +99,46 @@ private:
      Render::CObject* dispatchObjectType (const Object& object);
      void addObjectToRenderOrder (const Object& object);
  
@@ -9957,6 +10199,8 @@ index 9e12f3f2..e38e681c 100644
      ObjectUniquePtr m_bloomObjectData;
      CObject* m_bloomObject = nullptr;
      std::map<int, CObject*> m_objects = {};
++    /** sounds made later (createLayer) start held as well */
++    bool m_soundHeld = false;
 +    /** data of the layers scripts created; declared before m_objects' users so it outlives them */
 +    std::vector<ObjectUniquePtr> m_runtimeObjectData = {};
 +    /** script-created layers in use at a time; TLOU2's visualizer makes 64 */
@@ -9986,8 +10230,75 @@ index 9e12f3f2..e38e681c 100644
      std::shared_ptr<const CFBO> _rt_4FrameBuffer = nullptr;
      std::shared_ptr<const CFBO> _rt_8FrameBuffer = nullptr;
      std::shared_ptr<const CFBO> _rt_Bloom = nullptr;
+diff --git a/src/WallpaperEngine/Render/Wallpapers/CVideo.cpp b/src/WallpaperEngine/Render/Wallpapers/CVideo.cpp
+index bf61e2a8..780c0420 100644
+--- a/src/WallpaperEngine/Render/Wallpapers/CVideo.cpp
++++ b/src/WallpaperEngine/Render/Wallpapers/CVideo.cpp
+@@ -40,17 +40,32 @@ void CVideo::renderFrame (const glm::ivec4& viewport) {
+     if (this->getContext ().getApp ().getContext ().settings.audio.enabled
+ 	&& this->m_muted != this->getAudioContext ().getDriver ().getAudioDetector ().anythingPlaying ()) {
+ 	this->m_muted = !this->m_muted;
+-
+-	if (this->m_muted) {
+-	    this->m_player->setMuted ();
+-	} else {
+-	    this->m_player->clearMuted ();
+-	}
++	this->applyMute ();
+     }
+ 
+     this->m_player->render ();
+ }
+ 
++void CVideo::applyMute () {
++    if (this->m_muted || this->m_soundHeld) {
++	this->m_player->setMuted ();
++    } else {
++	this->m_player->clearMuted ();
++    }
++}
++
++void CVideo::setSoundHeld (bool held) {
++    if (this->m_soundHeld != held) {
++	this->m_soundHeld = held;
++	this->applyMute ();
++    }
++}
++
++bool CVideo::hasSound () const {
++    const auto& audio = this->getContext ().getApp ().getContext ().settings.audio;
++    return audio.enabled && audio.volume > 0 && this->m_player->hasAudioTrack ();
++}
++
+ const Data::Model::Video& CVideo::getVideo () const { return *this->getWallpaperData ().as<Data::Model::Video> (); }
+ 
+ void CVideo::setPause (bool newState) {
+diff --git a/src/WallpaperEngine/Render/Wallpapers/CVideo.h b/src/WallpaperEngine/Render/Wallpapers/CVideo.h
+index a0813d80..23aa223e 100644
+--- a/src/WallpaperEngine/Render/Wallpapers/CVideo.h
++++ b/src/WallpaperEngine/Render/Wallpapers/CVideo.h
+@@ -22,6 +22,8 @@ public:
+     [[nodiscard]] int getHeight () const override;
+ 
+     void setPause (bool newState) override;
++    void setSoundHeld (bool held) override;
++    [[nodiscard]] bool hasSound () const override;
+ 
+ protected:
+     void renderFrame (const glm::ivec4& viewport) override;
+@@ -31,6 +33,10 @@ protected:
+ private:
+     GLPlayerUniquePtr m_player;
+ 
++    /** another app plays sound */
+     bool m_muted = false;
++    bool m_soundHeld = false;
++
++    void applyMute ();
+ };
+ } // namespace WallpaperEngine::Render::Wallpapers
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp b/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
-index d1749535..722bd1b3 100644
+index d1749535..e517d936 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
 +++ b/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
 @@ -2,6 +2,10 @@
@@ -10001,7 +10312,7 @@ index d1749535..722bd1b3 100644
  #include "WallpaperEngine/WebBrowser/CEF/WPSchemeHandlerFactory.h"
  
  #include "WallpaperEngine/Data/Model/Project.h"
-@@ -29,10 +33,10 @@ CWeb::CWeb (
+@@ -29,12 +33,17 @@ CWeb::CWeb (
      // documentaion says that 60 fps is maximum value
      browserSettings.windowless_frame_rate = std::max (60, context.getApp ().getContext ().settings.render.maximumFPS);
  
@@ -10014,8 +10325,31 @@ index d1749535..722bd1b3 100644
 +    const std::string htmlURL = scheme + "://root/" + this->getWeb ().filename;
      this->m_browser
  	= CefBrowserHost::CreateBrowserSync (window_info, this->m_client, htmlURL, browserSettings, nullptr, nullptr);
++
++    // --silent covers pages too
++    if (this->m_browser != nullptr && !context.getApp ().getContext ().settings.audio.enabled) {
++	this->m_browser->GetHost ()->SetAudioMuted (true);
++    }
  }
-@@ -116,8 +120,21 @@ void CWeb::updateMouse (const glm::ivec4& viewport) {
+ 
+ void CWeb::setSize (const int width, const int height) {
+@@ -56,6 +65,15 @@ void CWeb::setSize (const int width, const int height) {
+     this->m_browser->GetHost ()->WasResized ();
+ }
+ 
++void CWeb::setSoundHeld (bool held) {
++    if (this->m_soundHeld == held || this->m_browser == nullptr) {
++	return;
++    }
++
++    this->m_soundHeld = held;
++    this->m_browser->GetHost ()->SetAudioMuted (held || !this->getContext ().getApp ().getContext ().settings.audio.enabled);
++}
++
+ void CWeb::renderFrame (const glm::ivec4& viewport) {
+     // ensure the viewport matches the window size, and resize if needed
+     if (viewport.z != this->getWidth () || viewport.w != this->getHeight ()) {
+@@ -116,8 +134,21 @@ void CWeb::updateMouse (const glm::ivec4& viewport) {
  }
  
  CWeb::~CWeb () {
@@ -10040,15 +10374,27 @@ index d1749535..722bd1b3 100644
 +    }
  }
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CWeb.h b/src/WallpaperEngine/Render/Wallpapers/CWeb.h
-index f27fd506..13e32433 100644
+index f27fd506..915867f2 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CWeb.h
 +++ b/src/WallpaperEngine/Render/Wallpapers/CWeb.h
-@@ -47,7 +47,7 @@ private:
+@@ -36,6 +36,9 @@ public:
+ 
+     void setSize (int width, int height);
+ 
++    /** Whether a page has something to hear is not known, so hasSound () stays false for these */
++    void setSoundHeld (bool held) override;
++
+ protected:
+     void renderFrame (const glm::ivec4& viewport) override;
+     void updateMouse (const glm::ivec4& viewport);
+@@ -47,7 +50,9 @@ private:
      WallpaperEngine::WebBrowser::WebBrowserContext& m_browserContext;
      CefRefPtr<CefBrowser> m_browser = nullptr;
      CefRefPtr<WallpaperEngine::WebBrowser::CEF::BrowserClient> m_client = nullptr;
 -    WallpaperEngine::WebBrowser::CEF::RenderHandler* m_renderHandler = nullptr;
 +    CefRefPtr<WallpaperEngine::WebBrowser::CEF::RenderHandler> m_renderHandler = nullptr;
++
++    bool m_soundHeld = false;
  
      int m_width = 16;
      int m_height = 17;
@@ -11784,7 +12130,7 @@ index b3f5a82b..9e3977b7 100644
      mathModules.emplace (this->m_instanceId, *this);
  }
 diff --git a/src/WallpaperEngine/Scripting/SceneObject.cpp b/src/WallpaperEngine/Scripting/SceneObject.cpp
-index 8972ba04..3da377fc 100644
+index 8972ba04..01a95f2f 100644
 --- a/src/WallpaperEngine/Scripting/SceneObject.cpp
 +++ b/src/WallpaperEngine/Scripting/SceneObject.cpp
 @@ -4,41 +4,66 @@
@@ -11888,7 +12234,7 @@ index 8972ba04..3da377fc 100644
  
      return container->getEngine ().getAdapters ().vec3->instantiate (
  	*container->getScene ().getScene ().colors.ambient->value
-@@ -62,83 +95,555 @@ JSValue get_skylightcolor (JSContext* ctx, JSValueConst this_val, int argc, JSVa
+@@ -62,83 +95,553 @@ JSValue get_skylightcolor (JSContext* ctx, JSValueConst this_val, int argc, JSVa
  }
  
  JSValue get_fov (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
@@ -12091,9 +12437,7 @@ index 8972ba04..3da377fc 100644
 +    return JS_UNDEFINED;
 +}
 +
-+static JSValue instantiate_sound_layer (
-+    JSContext* ctx, const WallpaperEngine::Render::CObject* object
-+) {
++JSValue WallpaperEngine::Scripting::instantiateSoundLayer (JSContext* ctx, const Render::CObject* object) {
 +    // TODO: REMOVE THIS CONST_CAST? (same as the scriptable objects above)
 +    auto* sound = const_cast<WallpaperEngine::Render::Objects::CSound*> (
 +	object->as<WallpaperEngine::Render::Objects::CSound> ()
@@ -12121,7 +12465,7 @@ index 8972ba04..3da377fc 100644
 +/** the script object for any layer: ISoundLayer for sounds, ILayer for the rest; undefined if not scriptable */
 +static JSValue instantiate_any_layer (JSContext* ctx, SceneObject& container, const WallpaperEngine::Render::CObject* object) {
 +    if (object->is<WallpaperEngine::Render::Objects::CSound> ()) {
-+	return instantiate_sound_layer (ctx, object);
++	return instantiateSoundLayer (ctx, object);
 +    }
 +
 +    if (!object->is<ScriptableObject> ()) {
@@ -12458,29 +12802,29 @@ index 8972ba04..3da377fc 100644
  
      JSValue layer = argv[0];
  
-@@ -153,6 +658,10 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
+@@ -153,6 +656,10 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
  	    return JS_UNDEFINED;
  	}
  
 +	if (object->is<WallpaperEngine::Render::Objects::CSound> ()) {
-+	    return instantiate_sound_layer (ctx, object);
++	    return instantiateSoundLayer (ctx, object);
 +	}
 +
  	if (!object->is<ScriptableObject> ()) {
  	    return JS_UNDEFINED;
  	}
-@@ -176,6 +685,10 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
+@@ -176,6 +683,10 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
  		continue;
  	    }
  
 +	    if (object->is<WallpaperEngine::Render::Objects::CSound> ()) {
-+		return instantiate_sound_layer (ctx, object);
++		return instantiateSoundLayer (ctx, object);
 +	    }
 +
  	    if (!object->is<ScriptableObject> ()) {
  		continue;
  	    }
-@@ -184,7 +697,8 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
+@@ -184,7 +695,8 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
  	}
      }
  
@@ -12490,7 +12834,7 @@ index 8972ba04..3da377fc 100644
  }
  
  JSValue scene_set_value (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) { return JS_EXCEPTION; }
-@@ -196,6 +710,14 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
+@@ -196,6 +708,14 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
      JS_NewClass (this->m_engine.getRuntime (), this->m_classId, &this->m_definition);
      this->m_instance = JS_NewObjectClass (this->m_engine.getContext (), this->m_classId);
  
@@ -12505,7 +12849,7 @@ index 8972ba04..3da377fc 100644
      JS_DupValue (this->m_engine.getContext (), this->m_instance);
  
      // set properties
-@@ -304,7 +826,26 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
+@@ -304,7 +824,26 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
  	this->m_engine.getContext (), this->m_instance, "getLayer",
  	JS_NewCFunction (this->m_engine.getContext (), get_layer, "getLayer", 1), JS_PROP_ENUMERABLE
      );
@@ -12535,10 +12879,27 @@ index 8972ba04..3da377fc 100644
  SceneObject::~SceneObject () { JS_FreeValue (this->m_engine.getContext (), this->m_instance); }
 \ No newline at end of file
 diff --git a/src/WallpaperEngine/Scripting/SceneObject.h b/src/WallpaperEngine/Scripting/SceneObject.h
-index 60ab9d6c..90b193f5 100644
+index 60ab9d6c..beb1d2e1 100644
 --- a/src/WallpaperEngine/Scripting/SceneObject.h
 +++ b/src/WallpaperEngine/Scripting/SceneObject.h
-@@ -12,6 +12,7 @@ public:
+@@ -1,17 +1,24 @@
+ #pragma once
+ #include "quickjs.h"
+ 
++namespace WallpaperEngine::Render {
++class CObject;
++}
+ namespace WallpaperEngine::Render::Wallpapers {
+ class CScene;
+ }
+ namespace WallpaperEngine::Scripting {
+ class ScriptEngine;
++/** An ISoundLayer for a sound (CSound): what getLayer () returns, and thisLayer in the script on its volume */
++JSValue instantiateSoundLayer (JSContext* ctx, const Render::CObject* object);
++
+ class SceneObject {
+ public:
+     SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scene);
      ~SceneObject ();
  
      const Render::Wallpapers::CScene& getScene () const { return m_scene; }
@@ -12547,7 +12908,7 @@ index 60ab9d6c..90b193f5 100644
      ScriptEngine& getEngine () const { return m_engine; }
  
 diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.cpp b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
-index b4ff0489..c96259c4 100644
+index b4ff0489..69ca4cca 100644
 --- a/src/WallpaperEngine/Scripting/ScriptEngine.cpp
 +++ b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
 @@ -1,4 +1,6 @@
@@ -13074,7 +13435,7 @@ index b4ff0489..c96259c4 100644
      // check if there's an update method and run it
      JSValue function = JS_GetPropertyStr (this->m_context, module, name);
      ScopeGuard guard ([&] () { JS_FreeValue (this->m_context, function); });
-@@ -565,83 +924,593 @@ JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char
+@@ -565,83 +924,606 @@ JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char
      return JS_Call (this->m_context, function, module, argc, argv);
  }
  
@@ -13256,6 +13617,16 @@ index b4ff0489..c96259c4 100644
 +    }
 +}
 +
++bool ScriptEngine::isWaitingToStart (const std::string& key) const {
++    if (this->m_disabled) {
++	return false;
++    }
++
++    const auto it = this->m_scriptModules.find (key);
++    return it != this->m_scriptModules.end () && JS_IsObject (it->second->module) && !it->second->started
++	&& !it->second->failed && !it->second->stopped;
++}
++
 +void ScriptEngine::forgetObject (const ScriptableObject& object) {
 +    for (auto it = this->m_scriptModules.begin (); it != this->m_scriptModules.end ();) {
 +	const auto current = it++;
@@ -13334,8 +13705,11 @@ index b4ff0489..c96259c4 100644
  	}
 +    }
 +
++    // a script on a sound's volume steers the sound: thisLayer.play (), stop () and isPlaying ()
++    const auto* sound = object.is<Objects::CSound> () ? object.as<Objects::CSound> () : nullptr;
 +    const auto module = std::make_shared<LoadedModule> (
-+	ctx, key, currentValue, object, this->m_adapters.object->instantiate (object)
++	ctx, key, currentValue, object,
++	sound != nullptr ? instantiateSoundLayer (ctx, sound) : this->m_adapters.object->instantiate (object)
      );
  
 -    if (!inserted.second) {
@@ -13497,7 +13871,9 @@ index b4ff0489..c96259c4 100644
 -    for (auto& module : this->m_scriptModules | std::views::values) {
 -	this->m_runningModule = &module;
 +    const auto modules = this->modules ();
-+
+ 
+-	JSValue args[] = { this->dynamicToJs (module.value) };
+-	JSValue result = this->call (module.module, 1, args, "update");
 +    for (const auto& modulePtr : *modules) {
 +	auto& module = *modulePtr;
 +	const auto& key = module.key;
@@ -13526,9 +13902,7 @@ index b4ff0489..c96259c4 100644
 +
 +	    JS_FreeValue (this->m_context, animated);
 +	}
- 
--	JSValue args[] = { this->dynamicToJs (module.value) };
--	JSValue result = this->call (module.module, 1, args, "update");
++
 +	if (module.failed || module.stopped || module.dropped) {
 +	    continue;
 +	}
@@ -13647,13 +14021,12 @@ index b4ff0489..c96259c4 100644
 +
 +	    JS_FreeValue (this->m_context, applyResult);
 +	}
-     }
++    }
 +
 +    JS_FreeValue (this->m_context, changed);
 +    return any;
- }
- 
--void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media) {
++}
++
 +unsigned ScriptEngine::changedMediaEvents (const Media::MediaSource::MediaInfo& media) const {
 +    const auto& sent = this->m_mediaSent;
 +
@@ -13673,11 +14046,12 @@ index b4ff0489..c96259c4 100644
 +
 +    if (media.position != sent.position || media.duration != sent.duration) {
 +	events |= MediaTimeline;
-+    }
+     }
 +
 +    return events;
-+}
-+
+ }
+ 
+-void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media) {
 +void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media, unsigned events) {
 +    if (this->m_disabled) {
 +	return;
@@ -13699,7 +14073,7 @@ index b4ff0489..c96259c4 100644
      DynamicValue primaryColorValue (glm::vec3 (0.12f, 0.12f, 0.12f));
      DynamicValue secondaryColorValue (glm::vec3 (0.0f, 0.0f, 0.0f));
      DynamicValue tertiaryColorValue (glm::vec3 (0.25f, 0.25f, 0.25f));
-@@ -666,8 +1535,9 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+@@ -666,8 +1548,9 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
  
      JSValue mediaTimelineEvent = JS_NewObject (ctx);
  
@@ -13711,7 +14085,7 @@ index b4ff0489..c96259c4 100644
  
      JSValue mediaThumbnailEvent = JS_NewObject (ctx);
  
-@@ -682,17 +1552,34 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+@@ -682,17 +1565,34 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
      JSValue mediaTimelineArgs[] = { mediaTimelineEvent };
      JSValue mediaThumbnailArgs[] = { mediaThumbnailEvent };
  
@@ -13756,7 +14130,7 @@ index b4ff0489..c96259c4 100644
      }
  
      // free all created objects as we don't keep a ref to them anymore
-@@ -700,4 +1587,169 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+@@ -700,4 +1600,169 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
      JS_FreeValue (ctx, playbackEvent);
      JS_FreeValue (ctx, mediaTimelineEvent);
      JS_FreeValue (ctx, mediaThumbnailEvent);
@@ -13929,7 +14303,7 @@ index b4ff0489..c96259c4 100644
 +    }
 +}
 diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.h b/src/WallpaperEngine/Scripting/ScriptEngine.h
-index 8fba5b7f..0bf7442e 100644
+index 8fba5b7f..15c77006 100644
 --- a/src/WallpaperEngine/Scripting/ScriptEngine.h
 +++ b/src/WallpaperEngine/Scripting/ScriptEngine.h
 @@ -8,11 +8,13 @@
@@ -13946,7 +14320,7 @@ index 8fba5b7f..0bf7442e 100644
  #include <unordered_map>
  #include <unordered_set>
  
-@@ -42,11 +44,85 @@ using namespace WallpaperEngine::Data::Model;
+@@ -42,11 +44,87 @@ using namespace WallpaperEngine::Data::Model;
  using ScriptLayerHandle = int;
  static constexpr ScriptLayerHandle kInvalidLayerHandle = 0;
  
@@ -13983,6 +14357,8 @@ index 8fba5b7f..0bf7442e 100644
 +     */
 +    bool reapplyRandomProperties ();
 +    [[nodiscard]] bool hasRandomProperties () const;
++    /** Whether the script on a property has yet to run for the first time (the next tick () does that) */
++    [[nodiscard]] bool isWaitingToStart (const std::string& key) const;
      struct LoadedModule {
 +	LoadedModule (
 +	    JSContext* context, std::string key, DynamicValue& value, ScriptableObject& object, JSValue layer
@@ -14033,7 +14409,7 @@ index 8fba5b7f..0bf7442e 100644
      };
      struct JSObjectAdapters {
  	std::unique_ptr<Adapters::VectorAdapter<4>> vec4;
-@@ -63,8 +139,38 @@ public:
+@@ -63,8 +141,38 @@ public:
      JSRuntime* getRuntime () const { return m_runtime; }
      JSContext* getContext () const { return m_context; }
      JSValue getGlobalThis () const { return m_globalThis; }
@@ -14073,7 +14449,7 @@ index 8fba5b7f..0bf7442e 100644
  
      /**
       * Evaluate a WallpaperEngine script's update() function.
-@@ -75,6 +181,11 @@ public:
+@@ -75,6 +183,11 @@ public:
       */
      void queueScript (const std::string& key, DynamicValue& currentValue, ScriptableObject& object);
  
@@ -14085,7 +14461,7 @@ index 8fba5b7f..0bf7442e 100644
      /**
       * Runs a frame tick in the javascript engine. Dispatches any pending events,
       * timeouts, intervals AND calls any update() functions.
-@@ -143,7 +254,6 @@ private:
+@@ -143,7 +256,6 @@ private:
  
      void installBuiltins ();
  
@@ -14093,7 +14469,7 @@ index 8fba5b7f..0bf7442e 100644
  
      // Installs globalThis.__layers and related helpers. Called lazily.
      void ensureLayerRegistry ();
-@@ -159,9 +269,116 @@ private:
+@@ -159,9 +271,116 @@ private:
      std::unique_ptr<ScriptPropertiesObject> m_scriptPropertiesObject;
  
      std::map<std::string, std::unique_ptr<Modules::ScriptModule>> m_modules = {};
@@ -14330,10 +14706,22 @@ index f25e7882..33259741 100644
  	JS_PROP_ENUMERABLE
      );
 diff --git a/src/WallpaperEngine/Scripting/ScriptableObject.cpp b/src/WallpaperEngine/Scripting/ScriptableObject.cpp
-index bfd4be81..ac8ae653 100644
+index bfd4be81..de5dd83e 100644
 --- a/src/WallpaperEngine/Scripting/ScriptableObject.cpp
 +++ b/src/WallpaperEngine/Scripting/ScriptableObject.cpp
-@@ -14,6 +14,24 @@ ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& obj
+@@ -8,12 +8,35 @@
+ using namespace WallpaperEngine::Render;
+ using namespace WallpaperEngine::Scripting;
+ 
+-ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& object) : CObject (scene, object) {
++ScriptableObject::ScriptableObject (Wallpapers::CScene& scene, const Object& object, bool commonProperties) :
++    CObject (scene, object) {
++    if (!commonProperties) {
++	return;
++    }
++
+     // register common dynamic values
+     this->registerProperty ("origin", *object.origin->value);
      this->registerProperty ("scale", *object.groupScale->value);
      this->registerProperty ("angles", *object.groupAngles->value);
      this->registerProperty ("visible", *object.groupVisible->value);
@@ -14358,7 +14746,7 @@ index bfd4be81..ac8ae653 100644
  }
  
  DynamicValue& ScriptableObject::getProperty (const std::string& name) {
-@@ -31,6 +49,21 @@ const std::map<std::string, ScriptableObject::PropertyEntry>& ScriptableObject::
+@@ -31,6 +54,21 @@ const std::map<std::string, ScriptableObject::PropertyEntry>& ScriptableObject::
  }
  
  void ScriptableObject::registerProperty (const std::string& name, DynamicValue& value) {
@@ -14381,7 +14769,7 @@ index bfd4be81..ac8ae653 100644
  	name, PropertyEntry { .key = name + "_" + std::to_string (this->getId ()), .value = value }
      );
 diff --git a/src/WallpaperEngine/Scripting/ScriptableObject.h b/src/WallpaperEngine/Scripting/ScriptableObject.h
-index 3d658938..7182faed 100644
+index 3d658938..5f61c35b 100644
 --- a/src/WallpaperEngine/Scripting/ScriptableObject.h
 +++ b/src/WallpaperEngine/Scripting/ScriptableObject.h
 @@ -2,6 +2,8 @@
@@ -14393,11 +14781,14 @@ index 3d658938..7182faed 100644
  namespace WallpaperEngine::Render::Wallpapers {
  class CScene;
  }
-@@ -15,16 +17,33 @@ public:
+@@ -14,17 +16,35 @@ public:
+ 	DynamicValue& value;
      };
  
-     ScriptableObject (Wallpapers::CScene& scene, const Object& object);
+-    ScriptableObject (Wallpapers::CScene& scene, const Object& object);
 -    virtual ~ScriptableObject () = default;
++    /** @param commonProperties false for layers without a place in the scene (sounds): they register their own */
++    ScriptableObject (Wallpapers::CScene& scene, const Object& object, bool commonProperties = true);
 +    ~ScriptableObject () override;
  
      DynamicValue& getProperty (const std::string& name);
@@ -14862,10 +15253,24 @@ index fa05f401..911bdd2b 100644
 +  }
 +};
 diff --git a/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.cpp b/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.cpp
-index 3d651665..d47505c8 100644
+index 3d651665..7474f3ad 100644
 --- a/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.cpp
 +++ b/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.cpp
-@@ -152,6 +152,14 @@ void GLPlayer::render () const {
+@@ -104,6 +104,13 @@ void GLPlayer::setVolume (double volume) {
+     }
+ }
+ 
++bool GLPlayer::hasAudioTrack () const {
++    int64_t track = 0;
++    // "no" while no track is picked, which is no number
++    return this->m_handle != nullptr && mpv_get_property (this->m_handle, "aid", MPV_FORMAT_INT64, &track) >= 0
++	&& track > 0;
++}
++
+ void GLPlayer::setPaused () {
+     this->m_paused = true;
+ 
+@@ -152,6 +159,14 @@ void GLPlayer::render () const {
  	    continue;
  	}
  
@@ -14880,7 +15285,7 @@ index 3d651665..d47505c8 100644
  	this->m_width = width;
  	this->m_height = height;
  	// reconfigure the texture
-@@ -189,6 +197,9 @@ void GLPlayer::prepareGL () {
+@@ -189,6 +204,9 @@ void GLPlayer::prepareGL () {
  	return;
      }
  
@@ -14890,7 +15295,7 @@ index 3d651665..d47505c8 100644
      glGenFramebuffers (1, &this->m_fbo);
      glBindFramebuffer (GL_FRAMEBUFFER, this->m_fbo);
      glBindTexture (GL_TEXTURE_2D, this->m_outputTexture);
-@@ -224,6 +235,9 @@ void GLPlayer::init () {
+@@ -224,6 +242,9 @@ void GLPlayer::init () {
      mpv_set_option_string (this->m_handle, "input-cursor", "no");
      mpv_set_option_string (this->m_handle, "cursor-autohide", "no");
      mpv_set_option_string (this->m_handle, "config", "no");
@@ -14901,7 +15306,7 @@ index 3d651665..d47505c8 100644
      mpv_set_option_string (this->m_handle, "vo", "libmpv");
      mpv_set_option_string (this->m_handle, "profile", "fast");
 diff --git a/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.h b/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.h
-index 2cf788a3..a49dfd3e 100644
+index 2cf788a3..6dc49176 100644
 --- a/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.h
 +++ b/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.h
 @@ -2,6 +2,7 @@
@@ -14912,7 +15317,16 @@ index 2cf788a3..a49dfd3e 100644
  
  #include <GL/glew.h>
  #include <mpv/client.h>
-@@ -62,6 +63,7 @@ private:
+@@ -43,6 +44,8 @@ public:
+     void setMuted ();
+     void clearMuted ();
+     void setVolume (double volume);
++    /** Whether the file that plays has sound; false until it has loaded */
++    [[nodiscard]] bool hasAudioTrack () const;
+     void setPaused ();
+     void clearPaused ();
+ 
+@@ -62,6 +65,7 @@ private:
  protected:
      bool m_doWeOwnFramebuffer;
      GLuint m_outputTexture;

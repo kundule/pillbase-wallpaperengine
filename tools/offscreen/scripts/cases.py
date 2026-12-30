@@ -146,3 +146,17 @@ export function update(v){ if(!started){ started=true; songs[0].play(); return v
 for name, loop in (("snd_next", "false"), ("snd_repeat", "true")):
     songs = [{"id": 10 + i, "name": f"{i}.mp3", "sound": [f"sounds/{i}.wav"], "playbackmode": "single", "startsilent": True, "volume": 1.0} for i in range(3)]
     script(name, PLAYER.replace("LOOP", loop), objs=songs, files={f"sounds/{i}.wav": WAV for i in range(3)})
+# ---- songs that all start by themselves, each with a script on its volume that stops the ones not picked (Persona 4, Samurai)
+PICK = """export var scriptProperties = createScriptProperties().addCheckbox({name:'play',value:false}).finish(); let n=0;
+export function update(v){ if(scriptProperties.play && !thisLayer.isPlaying()) thisLayer.play(); else if(!scriptProperties.play && thisLayer.isPlaying()) thisLayer.stop();
+  if(++n==20) console.log('SONG '+thisLayer.name+' '+thisLayer.isPlaying()); return v }"""
+def songs(script, n=3, **more):
+    return [{"id": 10 + i, "name": str(i), "sound": ["sounds/quiet.wav"], "playbackmode": "loop", "startsilent": False,
+             "volume": {"value": 1.0, "script": script, "scriptproperties": {"play": i == 1}}, **more} for i in range(n)]
+scene("snd_pick", [obj()] + songs(PICK), files={"sounds/quiet.wav": WAV})
+# a script on a volume: destroys, throws, never ends, hands over nonsense, makes more of itself
+scene("snd_volume_hostile", [obj(id=1, name="ok", alpha={"value": 1.0, "script": "let n=0; export function update(v){ if(++n==90) console.log('OTHER RUNS'); return v }"})]
+    + songs("let n=0; const bad=[NaN,Infinity,-1,1e39,'loud',{x:1},null,[],true]; export function update(v){ thisScene.destroyLayer(thisLayer); thisLayer.volume=bad[n++%bad.length]; thisLayer.play(); if(n>200) throw 1; return bad[(n*7)%bad.length] }")
+    + [dict(songs("while(true){} export function update(v){ return v }", 1)[0], id=20), dict(songs("export function init(v){ thisLayer.stop(); while(true){} }", 1)[0], id=21)]
+    + [dict(songs("let n=0; export function update(v){ if(n++<30){ const l=thisScene.createLayer({sound:['sounds/quiet.wav'],playbackmode:'loop',volume:{value:1,script:'export function update(v){ thisScene.destroyLayer(thisLayer); thisLayer.stop(); return 0.5 }'}}); l.volume=0.1; l.play() } return v }", 1)[0], id=22)],
+    files={"sounds/quiet.wav": WAV})

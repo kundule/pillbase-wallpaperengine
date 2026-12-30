@@ -3,7 +3,21 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-30, round 33: limits, web wallpapers and the home network, pkgrel 33)
+## START HERE (2026-12-30, round 34: scripts on sounds, sound per screen, pkgrel 34)
+- Persona 4 Revival (3740696461) played its six songs at once, Samurai (2311315748) its four: every song starts by itself and a script on
+  its VOLUME stops the ones not picked. CSound was no ScriptableObject, so that script never ran. It is one now and registers "volume"
+  (only that: sounds have no place in the scene); thisLayer in such a script is the ISoundLayer (instantiateSoundLayer).
+  * Nothing is heard before a sound's first tick (), or before its volume script ran once (CSound::m_ready).
+  * layer.volume = x changes the scene's own value; the gain follows it, keyframes too, kept within 0..8.
+  * "random" for the music picks again after each song here as well (reroll in CSound::tick).
+- --sound-hold-file: names outputs whose sound is held (format of --pause-file). Songs stand still and go on from the same spot
+  (CSound::applyPause), videos and web pages are muted. --sound-status-dir: a file per output, 1 while its wallpaper has something
+  to play, held or not; gone after a clean exit. Web pages always say 0 (CEF doesn't tell). The pill decides who is heard.
+- --silent mutes web pages too now; it did nothing for them. Their stream is called "Chromium" in PipeWire, binary linux-wallpaperengine.
+- Checked by comparing recorded sound with the songs: every choice of Persona 4, two of Samurai, hold and resume, held from the start;
+  Persona 3, Sonic, The Last of Us and Skyrim as loud as in pkgrel 33 over time. Cases snd_pick and snd_volume_hostile.
+
+## Round 33 (2026-12-30): limits, web wallpapers and the home network, pkgrel 33
 - Loops inside one QuickJS call (rounds 29, 30: open) are stopped now: 'x'.repeat(1e8), new Array(1e9).includes (), sort, replaceAll,
   JSON.parse, Proxy and so on. The time limits are as before (5 s to load, 2 s per frame), the wallpaper goes on.
   * QuickJS asks "stop?" only on every 10000th check, and many native loops never checked. They check now, and
