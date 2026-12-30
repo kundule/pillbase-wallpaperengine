@@ -14,4 +14,5 @@ grep -hE '^[a-z]+ (alive|DIED)|^exit ' "$S"/r[123]
 bad=0; for n in web nav; do [ -s "$S/out/$n.png" ] && [ ! -s "$S/out/$n.hits" ] || { echo "FAIL $n: a local server was reached, or no picture"; cat "$S/out/$n.hits"; bad=1; }; done
 [ "$(grep -hc 'exit 0' "$S/r1" "$S/r2" "$S/r3" | tr -d '\n')" = 111 ] || { echo 'FAIL: an engine did not end well'; bad=1; }
 red=$(magick "$S/out/cover.png" -fill black +opaque '#ff0000' -format '%[fx:int(mean.r*w*h)]' info:); [ "$red" -gt 10000 ] || { echo "FAIL cover: the good cover after the bad ones is not shown ($red)"; bad=1; }
+mkdir -p "$S/n"; S=$S/n bash "$here/netcheck.sh" "$D" || bad=1   # every other road to the home network
 [ $bad = 0 ] && echo ok; exit $bad

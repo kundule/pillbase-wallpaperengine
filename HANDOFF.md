@@ -3,7 +3,7 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-30, round 33: limits, not packaged yet)
+## START HERE (2026-12-30, round 33: limits, web wallpapers and the home network, pkgrel 33)
 - Loops inside one QuickJS call (rounds 29, 30: open) are stopped now: 'x'.repeat(1e8), new Array(1e9).includes (), sort, replaceAll,
   JSON.parse, Proxy and so on. The time limits are as before (5 s to load, 2 s per frame), the wallpaper goes on.
   * QuickJS asks "stop?" only on every 10000th check, and many native loops never checked. They check now, and
@@ -20,6 +20,24 @@ Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new 
   src/WallpaperEngine CMakeLists.txt CMakeModules src/External/quickjs > ../sound-layers.patch. The PKGBUILD updates submodules with
   --force, or a second makepkg would patch quickjs twice. When upstream moves quickjs, these changes have to move along.
 - Checked: check.sh 82 of 82 and CASES=files.py check.sh 109 of 109, release and ASan. Pictures of 31 library wallpapers: no difference beyond moving parts. Of the 29 x_native_* cases pkgrel 32 fails 28.
+- Found in review: a symbol as WeakMap key whose value holds the last WeakRef or registry for it. Upstream QuickJS aborts or uses
+  freed memory there (reset_weak_ref); frees wait until the list is walked now. Case x_weak_symbol.
+
+### Web wallpapers: every road to the home network
+- Pkgrel 32 let no request through and nothing could be read, but connections were opened to this computer, the home network
+  and Tailscale: wss:// from the wallpaper; ws:// and wss:// from any page it loads from the internet (no policy of ours there);
+  preconnect; shared and service workers (their http never passes BrowserClient); public names for local addresses. Chromium's
+  local network check only acts once connected. An open port made fetch hang and a closed one fail at once: a port scan.
+  WebRTC sent STUN packets, UDP and TCP, to any local address. WebTransport was stopped before its first packet.
+- NetworkGuard: connect, sendto and sendmsg, which libcef finds in our library before libc. Only on in Chromium's network
+  process (--utility-sub-type=network.mojom.NetworkService). Private addresses (RequestPolicy's list) are refused like a closed
+  port. Allowed: UDP to port 53 (name servers), and the proxy in http_proxy, https_proxy, all_proxy.
+- If a newer CEF renames that process, moves it into the main one or links libc in another way, the guard does nothing
+  and netcheck.sh fails. ALWAYS run it after a CEF update, and on the finished package.
+- Not covered: a proxy on this computer or the home network set only in KDE's or GNOME's settings no longer works for web
+  wallpapers; devices at home with a public IPv6 address count as the internet, as before.
+- Check: check.sh runs netcheck.sh too (10 kinds of page and worker, 11 local addresses; the verdict is what the server saw).
+  network-guard-test.cpp for the guard alone. Pkgrel 32: 88 lines REACHED; now none, public http, https, ws, wss still work.
 
 ## Previous START HERE (2026-12-28, round 32: web wallpapers and covers, pkgrel 32)
 Source: ~/Ricelin/break-it-2026-12-27/engine.md, the web and MPRIS findings.

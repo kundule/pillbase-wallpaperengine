@@ -1,0 +1,7 @@
+<meta charset=utf-8><body style="background:#123;color:#fff;font:22px monospace;margin:20px">net: read out/net.jsonl
+<script src="probe.js"></script><script>
+probe("wall");
+new Worker(URL.createObjectURL(new Blob(['importScripts("'+new URL("probe.js",location)+'");probe("wallworker")'])));
+// pages from the internet don't carry the wallpaper's own policy
+for(const u of ["https://evil.example.org/?https","http://evil.example.org/?http"]){const f=document.createElement("iframe");f.src=u;document.body.append(f)}
+</script>

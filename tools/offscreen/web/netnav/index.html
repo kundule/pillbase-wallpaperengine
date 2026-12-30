@@ -1,0 +1,5 @@
+<body>leaves for a page on the internet<script src=probe.js></script><script>
+// WebTransport alone first, many at once keep each other waiting: the internet must get a packet, a local address none
+const one=(u)=>Promise.race([wt(u).catch(()=>0),new Promise(r=>setTimeout(r,2500))]);
+(async()=>{await one("https://evil.example.org/");await one("https://127.0.0.1:21990/");await one("https://lan.example.org:21991/");location="http://evil.example.org/?top"})()
+</script>
