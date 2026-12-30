@@ -29,7 +29,8 @@ prepare() {
     # start from a clean checkout: files the patch adds (Puppet.cpp/.h) survive from the last build otherwise
     git reset --hard -q
     git clean -fdq
-    git submodule update --init --recursive
+    # --force: the patch changes quickjs too, undo that from the last build
+    git submodule update --init --recursive --force
     git -c protocol.file.allow=always submodule update
     patch -Np1 -i "$srcdir/sound-layers.patch"
 }

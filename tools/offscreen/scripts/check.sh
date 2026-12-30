@@ -2,7 +2,7 @@
 # check.sh <engine folder> [secs] [case...]: runs hostile scripts (cases.py), or with CASES=files.py broken files, in
 # hidden screens without network, own home and at most MEM (4G) each, JOBS (4) at a time. A case passes when the engine is alive after secs, ends on SIGTERM, and logged what it should.
 # A project that can't be shown at all
-# (refuse) must end with code 1, not crash. Needs S, an empty work folder. x_native_*: loops inside one QuickJS call cannot be stopped, only SIGTERM ends them.
+# (refuse) must end with code 1, not crash. Needs S, an empty work folder.
 S=${S:?set S to an empty work folder}; D=$(realpath "$1"); secs=${2:-14}; shift; shift 2>/dev/null
 here=$(dirname "$(realpath "$0")"); mkdir -p "$S/out"; python3 -I "$here/${CASES:=cases.py}" "$S/cases" || exit 1
 export S D secs A=$HOME/.local/share/Steam/steamapps/common/wallpaper_engine/assets
@@ -12,7 +12,9 @@ declare -A want=([ok_script]='SCRIPT RAN' [js_foreign_this_method]='TypeError' [
  [x_self_destroy]=END [x_failed_leak]='no longer exists' [x_id_clash]=END [x_enum_reenter]=END [x_drop_running]=END [x_drop_running_init]=END
  [x_loop_load]='OTHER RUNS' [x_loop_init]='OTHER RUNS' [x_loop_catch]='OTHER RUNS' [x_loop_timer]='OTHER RUNS' [x_loop_async]='more than 5 s'
  [x_loop_getter]='more than 2 s' [x_loop_tostring]='more than 2 s' [x_loop_regex]='more than 2 s' [x_mem_hoard]='out of memory' [x_mem_vectors]='too many vectors'
- [snd_next]='SONG 4 1.mp3' [snd_repeat]='SONG 4 0.mp3' [x_nested_quine]=END [x_storage_ok]='GOT \[{"q":1},"small","two"\]')
+ [snd_next]='SONG 4 1.mp3' [snd_repeat]='SONG 4 0.mp3' [x_nested_quine]=END [x_storage_ok]='GOT \[{"q":1},"small","two"\]'
+ [x_native_load]=$'more than 5 s\nOTHER RUNS' [x_native_weak]=$'WEAK DONE\nOTHER RUNS' [x_native_accents]=$'ACCENTS 4000001 316 301\nOTHER RUNS')   # every line has to be logged
+native=$'more than 2 s\nOTHER RUNS'   # any other x_native_*: stopped, and the wallpaper goes on
 refuse=' '
 [ "$CASES" = files.py ] && { want=([one_bad_layer]='GOOD LAYER RUNS' [one_bad_field]='GOOD LAYER RUNS' [js_deep_layer]='AFTER DEEP' [ok_script]='SCRIPT RAN'
  [tex_short_rgba]='not enough for' [tex_r8_short]='not enough for' [tex_dxt_short]='not enough for' [tex_size_lie]='not enough for' [tex_lz4_short]='not enough for' [tex_lz4_bomb]='does not fit the file'
@@ -41,9 +43,9 @@ one() {
  ok=ok; good="alive, exit 0"; [[ $refuse == *" $1 "* ]] && good="died, code 1"
  [ "$r" = "$good" ] || ok=FAIL
  grep -q 'AddressSanitizer\|runtime error' "$S/out/$1.log" && { ok=FAIL; r+=", sanitizer error"; }
- [ -z "$2" ] || grep -q -- "$2" "$S/out/$1.log" || { ok=FAIL; r+=", never logged '$2'"; }
+ while read -r w; do [ -z "$w" ] || grep -q -- "$w" "$S/out/$1.log" || { ok=FAIL; r+=", never logged '$w'"; }; done <<<"$2"
  echo "$ok $1: ${r:-killed at the memory limit}"
 }
 export -f one; [ $# -gt 0 ] || set -- $(ls "$S/cases")
-for c in "$@"; do printf '%s\0%s\0' "$c" "${want[$c]}"; done | xargs -0 -n 2 -P ${JOBS:-4} bash -c 'one "$1" "$2"' _ | tee "$S/result.txt"
+for c in "$@"; do [[ $c == x_native_* ]] && : "${want[$c]:=$native}"; printf '%s\0%s\0' "$c" "${want[$c]}"; done | xargs -0 -n 2 -P ${JOBS:-4} bash -c 'one "$1" "$2"' _ | tee "$S/result.txt"
 ! grep -q '^FAIL' "$S/result.txt"

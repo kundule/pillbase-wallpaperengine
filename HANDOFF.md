@@ -3,7 +3,19 @@
 Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new chat: Paste this file (or point Claude at it):
 `~/Ricelin/pkgs/linux-wallpaperengine-git/HANDOFF.md`
 
-## START HERE (2026-12-28, round 32: web wallpapers and covers, pkgrel 32)
+## START HERE (2026-12-30, round 33: limits, not packaged yet)
+- Loops inside one QuickJS call (rounds 29, 30: open) are stopped now: 'x'.repeat(1e8), new Array(1e9).includes (), sort, replaceAll,
+  JSON.parse, Proxy and so on. The time limits are as before (5 s to load, 2 s per frame), the wallpaper goes on.
+  * QuickJS asks "stop?" only on every 10000th check, and many native loops never checked. They check now, and
+    JS_RequestInterrupt makes the next check a real one: ScriptEngine calls it from a CPU time timer, every 100 ms while
+    scripts run (SIGRTMAX-2, only the main thread; short scripts never get the signal).
+  * Freeing many WeakRefs and sorting long runs of accents (normalize) took forever where nothing can stop them: faster code.
+- sound-layers.patch CHANGES THE QUICKJS SUBMODULE now. Patch regen: cd dev && git add -N <new files> && git diff --submodule=diff --
+  src/WallpaperEngine CMakeLists.txt CMakeModules src/External/quickjs > ../sound-layers.patch. The PKGBUILD updates submodules with
+  --force, or a second makepkg would patch quickjs twice. When upstream moves quickjs, these changes have to move along.
+- Checked: check.sh 82 of 82 and CASES=files.py check.sh 104 of 104, release and ASan. Of the 29 x_native_* cases pkgrel 32 fails 28.
+
+## Previous START HERE (2026-12-28, round 32: web wallpapers and covers, pkgrel 32)
 Source: ~/Ricelin/break-it-2026-12-27/engine.md, the web and MPRIS findings.
 - Chromium 135 -> 156 (CEF 156.0.35). 156 is an extended stable branch, it gets security fixes for longer. MOVE IT UP
   REGULARLY: CEF_VERSION + CEF_KNOWN_SHA1 in CMakeLists.txt, https://cef-builds.spotifycdn.com/index.json. Newer releases

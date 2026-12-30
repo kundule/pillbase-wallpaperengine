@@ -89,6 +89,852 @@ index 650f4648..0396f9ac 100644
        WORKING_DIRECTORY ${CEF_DOWNLOAD_DIR}
        )
    endif()
+Submodule src/External/quickjs contains modified content
+diff --git a/src/External/quickjs/cutils.h b/src/External/quickjs/cutils.h
+index 1bfdede..f361ecd 100644
+--- a/src/External/quickjs/cutils.h
++++ b/src/External/quickjs/cutils.h
+@@ -1373,7 +1373,10 @@ static inline exchange_f exchange_func(const void *base, size_t size) {
+     }
+ }
+ 
+-static void heapsortx(void *base, size_t nmemb, size_t size, cmp_f cmp, void *opaque)
++typedef int (*sort_stop_f)(void *opaque);
++
++static void heapsortx(void *base, size_t nmemb, size_t size, cmp_f cmp, void *opaque,
++                      sort_stop_f stop)
+ {
+     uint8_t *basep = (uint8_t *)base;
+     size_t i, n, c, r;
+@@ -1384,6 +1387,8 @@ static void heapsortx(void *base, size_t nmemb, size_t size, cmp_f cmp, void *op
+         n = nmemb * size;
+ 
+         while (i > 0) {
++            if (stop && stop(opaque))
++                return;
+             i -= size;
+             for (r = i; (c = r * 2 + size) < n; r = c) {
+                 if (c < n - size && cmp(basep + c, basep + c + size, opaque) <= 0)
+@@ -1394,6 +1399,8 @@ static void heapsortx(void *base, size_t nmemb, size_t size, cmp_f cmp, void *op
+             }
+         }
+         for (i = n - size; i > 0; i -= size) {
++            if (stop && stop(opaque))
++                return;
+             swap(basep, basep + i, size);
+ 
+             for (r = 0; (c = r * 2 + size) < i; r = c) {
+@@ -1414,8 +1421,11 @@ static inline void *med3(void *a, void *b, void *c, cmp_f cmp, void *opaque)
+         (cmp(b, c, opaque) > 0 ? b : (cmp(a, c, opaque) < 0 ? a : c ));
+ }
+ 
+-/* pointer based version with local stack and insertion sort threshhold */
+-static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void *opaque)
++/* pointer based version with local stack and insertion sort threshhold.
++   stop (may be NULL) is asked before every pass; when it returns true the
++   array is left half sorted */
++static inline void rqsort_stop(void *base, size_t nmemb, size_t size, cmp_f cmp, void *opaque,
++                               sort_stop_f stop)
+ {
+     struct { uint8_t *base; size_t count; int depth; } stack[50], *sp = stack;
+     uint8_t *ptr, *pi, *pj, *plt, *pgt, *top, *m;
+@@ -1439,9 +1449,11 @@ static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void
+         depth = sp->depth;
+ 
+         while (nmemb > 6) {
++            if (stop && stop(opaque))
++                return;
+             if (++depth > 50) {
+                 /* depth check to ensure worst case logarithmic time */
+-                heapsortx(ptr, nmemb, size, cmp, opaque);
++                heapsortx(ptr, nmemb, size, cmp, opaque, stop);
+                 nmemb = 0;
+                 break;
+             }
+@@ -1534,6 +1546,11 @@ static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void
+     }
+ }
+ 
++static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void *opaque)
++{
++    rqsort_stop(base, nmemb, size, cmp, opaque, NULL);
++}
++
+ /*---- Portable time functions ----*/
+ 
+ #ifdef _WIN32
+diff --git a/src/External/quickjs/libregexp.c b/src/External/quickjs/libregexp.c
+index 3013a01..f5ba873 100644
+--- a/src/External/quickjs/libregexp.c
++++ b/src/External/quickjs/libregexp.c
+@@ -82,6 +82,7 @@ typedef struct {
+     int total_capture_count; /* -1 = not computed yet */
+     int has_named_captures; /* -1 = don't know, 0 = no, 1 = yes */
+     void *opaque;
++    const volatile int *user_interrupt_counter;
+     DynBuf group_names;
+     union {
+         char error_msg[TMP_BUF_SIZE];
+@@ -1189,6 +1190,9 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
+ 
+     if (lre_check_size(s))
+         return -1;
++    if (s->user_interrupt_counter && *s->user_interrupt_counter <= 0 &&
++        lre_check_timeout(s->opaque))
++        return re_parse_error(s, "interrupted");
+     last_atom_start = -1;
+     last_capture_count = 0;
+     p = s->buf_ptr;
+@@ -1804,6 +1808,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
+ 
+     memset(s, 0, sizeof(*s));
+     s->opaque = opaque;
++    s->user_interrupt_counter = lre_get_interrupt_counter(opaque);
+     s->buf_ptr = (const uint8_t *)buf;
+     s->buf_end = s->buf_ptr + buf_len;
+     s->buf_start = s->buf_ptr;
+@@ -2012,6 +2017,7 @@ typedef struct {
+     bool ignore_case;
+     bool is_unicode;
+     int interrupt_counter;
++    const volatile int *user_interrupt_counter;
+     void *opaque; /* used for stack overflow check */
+ 
+     size_t state_size;
+@@ -2060,7 +2066,8 @@ static int push_state(REExecContext *s,
+ 
+ static int lre_poll_timeout(REExecContext *s)
+ {
+-    if (unlikely(--s->interrupt_counter <= 0)) {
++    if (unlikely(--s->interrupt_counter <= 0 ||
++                 (s->user_interrupt_counter && *s->user_interrupt_counter <= 0))) {
+         s->interrupt_counter = INTERRUPT_COUNTER_INIT;
+         if (lre_check_timeout(s->opaque))
+             return LRE_RET_TIMEOUT;
+@@ -2510,6 +2517,7 @@ int lre_exec(uint8_t **capture,
+     if (s->cbuf_type == 1 && s->is_unicode)
+         s->cbuf_type = 2;
+     s->interrupt_counter = INTERRUPT_COUNTER_INIT;
++    s->user_interrupt_counter = lre_get_interrupt_counter(opaque);
+     s->opaque = opaque;
+ 
+     s->state_size = sizeof(REExecState) +
+diff --git a/src/External/quickjs/libregexp.h b/src/External/quickjs/libregexp.h
+index 898e9a7..d569335 100644
+--- a/src/External/quickjs/libregexp.h
++++ b/src/External/quickjs/libregexp.h
+@@ -65,6 +65,9 @@ void lre_byte_swap(uint8_t *buf, size_t len, bool is_byte_swapped);
+ bool lre_check_stack_overflow(void *opaque, size_t alloca_size);
+ /* must be provided by the user, return non zero if time out */
+ int lre_check_timeout(void *opaque);
++/* must be provided by the user, may return NULL: when the value is <= 0,
++   lre_check_timeout() is called at the next poll and must reset it */
++const volatile int *lre_get_interrupt_counter(void *opaque);
+ void *lre_realloc(void *opaque, void *ptr, size_t size);
+ 
+ /* JS identifier test */
+diff --git a/src/External/quickjs/libunicode.c b/src/External/quickjs/libunicode.c
+index 09a76a7..5c1be23 100644
+--- a/src/External/quickjs/libunicode.c
++++ b/src/External/quickjs/libunicode.c
+@@ -875,7 +875,34 @@ static int unicode_get_cc(uint32_t c)
+     }
+ }
+ 
+-static void sort_cc(int *buf, int len)
++/* stable counting sort: insertion sort takes hours for a long run of marks.
++   return -1 if out of memory */
++static int sort_cc_run(int *buf, int len, void *opaque,
++                       DynBufReallocFunc *realloc_func)
++{
++    int count[256], i, n, pos, *tmp;
++
++    tmp = realloc_func(opaque, NULL, len * sizeof(*tmp));
++    if (!tmp)
++        return -1;
++    memset(count, 0, sizeof(count));
++    for(i = 0; i < len; i++)
++        count[unicode_get_cc(buf[i])]++;
++    pos = 0;
++    for(i = 0; i < 256; i++) {
++        n = count[i];
++        count[i] = pos;
++        pos += n;
++    }
++    for(i = 0; i < len; i++)
++        tmp[count[unicode_get_cc(buf[i])]++] = buf[i];
++    memcpy(buf, tmp, len * sizeof(*tmp));
++    realloc_func(opaque, tmp, 0);
++    return 0;
++}
++
++static int sort_cc(int *buf, int len, void *opaque,
++                   DynBufReallocFunc *realloc_func)
+ {
+     int i, j, k, cc, cc1, start, ch1;
+ 
+@@ -884,6 +911,18 @@ static void sort_cc(int *buf, int len)
+         if (cc != 0) {
+             start = i;
+             j = i + 1;
++            while (j < len && j - start < 64 &&
++                   unicode_get_cc(buf[j]) != 0)
++                j++;
++            if (j - start == 64) {
++                while (j < len && unicode_get_cc(buf[j]) != 0)
++                    j++;
++                if (sort_cc_run(buf + start, j - start, opaque, realloc_func))
++                    return -1;
++                i = j;
++                continue;
++            }
++            j = i + 1;
+             while (j < len) {
+                 ch1 = buf[j];
+                 cc1 = unicode_get_cc(ch1);
+@@ -902,6 +941,7 @@ static void sort_cc(int *buf, int len)
+             i = j;
+         }
+     }
++    return 0;
+ }
+ 
+ static void to_nfd_rec(DynBuf *dbuf,
+@@ -978,13 +1018,15 @@ int unicode_normalize(uint32_t **pdst, const uint32_t *src, int src_len,
+     to_nfd_rec(dbuf, (const int *)src, src_len, is_compat);
+     if (dbuf_error(dbuf)) {
+     fail:
++        dbuf_free(dbuf);
+         *pdst = NULL;
+         return -1;
+     }
+     buf = (int *)dbuf->buf;
+     buf_len = dbuf->size / sizeof(int);
+ 
+-    sort_cc(buf, buf_len);
++    if (sort_cc(buf, buf_len, dbuf->opaque, dbuf->realloc_func))
++        goto fail;
+ 
+     if (buf_len <= 1 || (n_type & 1) != 0) {
+         /* NFD / NFKD */
+diff --git a/src/External/quickjs/quickjs.c b/src/External/quickjs/quickjs.c
+index af34352..15a66c3 100644
+--- a/src/External/quickjs/quickjs.c
++++ b/src/External/quickjs/quickjs.c
+@@ -523,7 +523,7 @@ struct JSContext {
+     uint64_t random_state;
+ 
+     /* when the counter reaches zero, JSRutime.interrupt_handler is called */
+-    int interrupt_counter;
++    volatile int interrupt_counter;
+ 
+     struct list_head loaded_modules; /* list of JSModuleDef.link */
+ 
+@@ -552,6 +552,7 @@ typedef enum {
+ typedef struct JSWeakRefRecord {
+     JSWeakRefKindEnum kind;
+     struct JSWeakRefRecord *next_weak_ref;
++    struct JSWeakRefRecord **pprev_weak_ref; /* what points to this record */
+     union {
+         struct JSMapRecord *map_record;
+         struct JSWeakRefData *weak_ref_data;
+@@ -563,6 +564,7 @@ typedef struct JSMapRecord {
+     int ref_count; /* used during enumeration to avoid freeing the record */
+     bool empty; /* true if the record is deleted */
+     struct JSMapState *map;
++    JSWeakRefRecord *weak_ref; /* only set if map->is_weak */
+     struct list_head link;
+     struct list_head hash_link;
+     JSValue key;
+@@ -1333,6 +1335,7 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref);
+ static bool is_valid_weakref_target(JSValueConst val);
+ static void insert_weakref_record(JSValueConst target,
+                                   struct JSWeakRefRecord *wr);
++static void delete_weakref_record(JSRuntime *rt, struct JSWeakRefRecord *wr);
+ static JSValue js_array_buffer_constructor3(JSContext *ctx,
+                                             JSValueConst new_target,
+                                             uint64_t len, uint64_t *max_len,
+@@ -2088,6 +2091,15 @@ void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque)
+     rt->interrupt_opaque = opaque;
+ }
+ 
++/* Makes the next poll call the interrupt handler. The counter only bounds the
++   number of steps, and one step ('x'.repeat(1e8)) can take a while. Can be
++   called from a signal handler that runs on the context's own thread; one call
++   may get lost, repeat it. */
++void JS_RequestInterrupt(JSContext *ctx)
++{
++    ctx->interrupt_counter = 0;
++}
++
+ void JS_SetCanBlock(JSRuntime *rt, bool can_block)
+ {
+     rt->can_block = can_block;
+@@ -9470,6 +9482,11 @@ static int JS_TryGetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx,
+     JSAtom prop;
+     int present;
+ 
++    /* the array functions loop over any length an object claims to have */
++    if (js_poll_interrupts(ctx)) {
++        *pval = JS_EXCEPTION;
++        return -1;
++    }
+     if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+                (uint64_t)idx <= INT32_MAX)) {
+         /* fast path for array and typed array access */
+@@ -9500,6 +9517,8 @@ JSValue JS_GetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx)
+     JSAtom prop;
+     JSValue val;
+ 
++    if (js_poll_interrupts(ctx))
++        return JS_EXCEPTION;
+     if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+                (uint64_t)idx <= INT32_MAX)) {
+         /* fast path for array and typed array access */
+@@ -10327,6 +10346,10 @@ int JS_SetPropertyInt64(JSContext *ctx, JSValueConst this_obj,
+     JSAtom prop;
+     int res;
+ 
++    if (js_poll_interrupts(ctx)) {
++        JS_FreeValue(ctx, val);
++        return -1;
++    }
+     if ((uint64_t)idx <= INT32_MAX) {
+         /* fast path for fast arrays */
+         return JS_SetPropertyValue(ctx, this_obj, js_int32(idx), val,
+@@ -11268,6 +11291,8 @@ int JS_DeletePropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx, int fl
+     JSAtom prop;
+     int res;
+ 
++    if (js_poll_interrupts(ctx))
++        return -1;
+     if ((uint64_t)idx <= JS_ATOM_MAX_INT) {
+         /* fast path for fast arrays */
+         return JS_DeleteProperty(ctx, obj, __JS_AtomFromUInt32(idx), flags);
+@@ -16336,6 +16361,11 @@ static JSValue JS_IteratorNext(JSContext *ctx, JSValueConst enum_obj,
+     JSValue obj, value, done_val;
+     int done;
+ 
++    /* built-in iterators don't go through JS_Call */
++    if (js_poll_interrupts(ctx)) {
++        *pdone = false;
++        return JS_EXCEPTION;
++    }
+     obj = JS_IteratorNext2(ctx, enum_obj, method, argc, argv, &done);
+     if (JS_IsException(obj))
+         goto fail;
+@@ -22042,6 +22072,8 @@ static __exception int next_token(JSParseState *s)
+         JS_ThrowStackOverflow(s->ctx);
+         return -1;
+     }
++    if (js_poll_interrupts(s->ctx))
++        return -1;
+ 
+     free_token(s, &s->token);
+ 
+@@ -22688,6 +22720,8 @@ static __exception int json_next_token(JSParseState *s)
+         JS_ThrowStackOverflow(s->ctx);
+         return -1;
+     }
++    if (js_poll_interrupts(s->ctx))
++        return -1;
+ 
+     json_free_token(s, &s->token);
+ 
+@@ -33497,6 +33531,9 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
+         op = bc_buf[pos];
+         len = opcode_info[op].size;
+         pos_next = pos + len;
++        /* finding a variable takes longer the more there are */
++        if (js_poll_interrupts(ctx))
++            goto fail;
+         switch(op) {
+         case OP_source_loc:
+             line_num = get_u32(bc_buf + pos + 1);
+@@ -35227,6 +35264,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+     int function_size, byte_code_offset, cpool_offset;
+     int closure_var_offset, vardefs_offset;
+ 
++    if (js_poll_interrupts(ctx))
++        goto fail;
++
+     /* recompute scope linkage */
+     for (scope = 0; scope < fd->scope_count; scope++) {
+         fd->scopes[scope].first = -1;
+@@ -41865,6 +41905,28 @@ static JSValue js_array_fill(JSContext *ctx, JSValueConst this_val,
+     return JS_EXCEPTION;
+ }
+ 
++/* look for val in tab[from] up to tab[to], not included. return its index,
++   -1 if not found, -2 if interrupted (exception) */
++static int64_t js_fast_array_find(JSContext *ctx, JSValueConst val,
++                                  const JSValue *tab, int64_t from, int64_t to,
++                                  int dir, JSStrictEqModeEnum eq_mode)
++{
++    int64_t i;
++    int left = 1;
++
++    for (i = from; i != to; i += dir) {
++        /* not on every element, but comparing long strings takes time */
++        if (--left == 0) {
++            left = 64;
++            if (js_poll_interrupts(ctx))
++                return -2;
++        }
++        if (js_strict_eq2(ctx, js_dup(val), js_dup(tab[i]), eq_mode))
++            return i;
++    }
++    return -1;
++}
++
+ static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv)
+ {
+@@ -41886,12 +41948,15 @@ static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
+                 goto exception;
+         }
+         if (js_get_fast_array(ctx, obj, &arrp, &count)) {
+-            for (; n < count; n++) {
+-                if (js_strict_eq2(ctx, js_dup(argv[0]), js_dup(arrp[n]),
+-                                  JS_EQ_SAME_VALUE_ZERO)) {
+-                    goto done;
+-                }
++            int64_t k = js_fast_array_find(ctx, argv[0], arrp, n,
++                                           max_int64(n, count), 1, JS_EQ_SAME_VALUE_ZERO);
++            if (k == -2)
++                goto exception;
++            if (k >= 0) {
++                n = k;
++                goto done;
+             }
++            n = max_int64(n, count);
+         }
+         for (; n < len; n++) {
+             val = JS_GetPropertyInt64(ctx, obj, n);
+@@ -41932,12 +41997,15 @@ static JSValue js_array_indexOf(JSContext *ctx, JSValueConst this_val,
+                 goto exception;
+         }
+         if (js_get_fast_array(ctx, obj, &arrp, &count)) {
+-            for (; n < count; n++) {
+-                if (js_strict_eq2(ctx, js_dup(argv[0]), js_dup(arrp[n]),
+-                                  JS_EQ_STRICT)) {
+-                    goto done;
+-                }
++            int64_t k = js_fast_array_find(ctx, argv[0], arrp, n,
++                                           max_int64(n, count), 1, JS_EQ_STRICT);
++            if (k == -2)
++                goto exception;
++            if (k >= 0) {
++                n = k;
++                goto done;
+             }
++            n = max_int64(n, count);
+         }
+         for (; n < len; n++) {
+             int present = JS_TryGetPropertyInt64(ctx, obj, n, &val);
+@@ -41979,12 +42047,10 @@ static JSValue js_array_lastIndexOf(JSContext *ctx, JSValueConst this_val,
+                 goto exception;
+         }
+         if (js_get_fast_array(ctx, obj, &arrp, &count) && count == len) {
+-            for (; n >= 0; n--) {
+-                if (js_strict_eq2(ctx, js_dup(argv[0]), js_dup(arrp[n]),
+-                                  JS_EQ_STRICT)) {
+-                    goto done;
+-                }
+-            }
++            n = js_fast_array_find(ctx, argv[0], arrp, n, -1, -1, JS_EQ_STRICT);
++            if (n == -2)
++                goto exception;
++            goto done;
+         }
+         for (; n >= 0; n--) {
+             int present = JS_TryGetPropertyInt64(ctx, obj, n, &val);
+@@ -42665,6 +42731,9 @@ static int64_t JS_FlattenIntoArray(JSContext *ctx, JSValueConst target,
+         JS_ThrowStackOverflow(ctx);
+         return -1;
+     }
++    /* nested empty arrays */
++    if (js_poll_interrupts(ctx))
++        return -1;
+ 
+     for (sourceIndex = 0; sourceIndex < sourceLen; sourceIndex++) {
+         present = JS_TryGetPropertyInt64(ctx, source, sourceIndex, &element);
+@@ -42807,6 +42876,8 @@ static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
+             cmp = (val > 0) - (val < 0);
+         }
+     } else {
++        if (js_poll_interrupts(ctx))
++            goto exception;
+         /* Not supposed to bypass ToString even for identical objects as
+          * tested in test262/test/built-ins/Array/prototype/sort/bug_596_1.js
+          */
+@@ -42835,6 +42906,12 @@ exception:
+     return 0;
+ }
+ 
++static int js_array_sort_stop(void *opaque)
++{
++    struct array_sort_context *psc = opaque;
++    return psc->exception;
++}
++
+ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+                              int argc, JSValueConst *argv)
+ {
+@@ -42880,7 +42957,8 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
+         array[pos].pos = i;
+         pos++;
+     }
+-    rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
++    rqsort_stop(array, pos, sizeof(*array), js_array_cmp_generic, &asc,
++                js_array_sort_stop);
+     if (asc.exception)
+         goto exception;
+ 
+@@ -44981,7 +45059,8 @@ static int string_indexof_char(JSString *p, int c, int from)
+     return -1;
+ }
+ 
+-static int string_indexof(JSString *p1, JSString *p2, int from)
++/* return -1 if not found, -2 if interrupted (exception) */
++static int string_indexof(JSContext *ctx, JSString *p1, JSString *p2, int from)
+ {
+     /* assuming 0 <= from <= p1->len */
+     int c, i, j, len1 = p1->len, len2 = p2->len;
+@@ -44991,6 +45070,8 @@ static int string_indexof(JSString *p1, JSString *p2, int from)
+         j = string_indexof_char(p1, c, i);
+         if (j < 0 || j + len2 > len1)
+             break;
++        if (js_poll_interrupts(ctx))
++            return -2;
+         if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
+             return j;
+     }
+@@ -45131,6 +45212,8 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
+     ret = -1;
+     if (len >= v_len && inc * (stop - start) >= 0) {
+         for (i = start;; i += inc) {
++            if ((v_len > 64 || (i & 63) == 0) && js_poll_interrupts(ctx))
++                goto fail;
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = i;
+                 break;
+@@ -45197,6 +45280,8 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
+     }
+     if (start >= 0 && start <= stop) {
+         for (i = start;; i++) {
++            if ((v_len > 64 || (i & 63) == 0) && js_poll_interrupts(ctx))
++                goto fail;
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = 1;
+                 break;
+@@ -45337,6 +45422,8 @@ static JSValue js_string___GetSubstitution(JSContext *ctx, JSValueConst this_val
+         j = string_indexof_char(rp, '$', i);
+         if (j < 0 || j + 1 >= len)
+             break;
++        if (js_poll_interrupts(ctx))
++            goto exception;
+         string_buffer_concat(b, rp, i, j);
+         j0 = j++;
+         c = string_get(rp, j++);
+@@ -45466,7 +45553,9 @@ static JSValue js_string_replace(JSContext *ctx, JSValueConst this_val,
+             else
+                 pos = endOfLastMatch + 1;
+         } else {
+-            pos = string_indexof(sp, searchp, endOfLastMatch);
++            pos = string_indexof(ctx, sp, searchp, endOfLastMatch);
++            if (pos == -2)
++                goto exception;
+         }
+         if (pos < 0) {
+             if (is_first) {
+@@ -45577,7 +45666,9 @@ static JSValue js_string_split(JSContext *ctx, JSValueConst this_val,
+     }
+     q = p;
+     for (q = p; (q += !r) <= s - r - !r; q = p = e + r) {
+-        e = string_indexof(sp, rp, q);
++        e = string_indexof(ctx, sp, rp, q);
++        if (e == -2)
++            goto exception;
+         if (e < 0)
+             break;
+         T = js_sub_string(ctx, sp, p, e);
+@@ -46084,7 +46175,7 @@ static JSValue js_string_normalize(JSContext *ctx, JSValueConst this_val,
+     }
+ 
+     out_len = unicode_normalize(&out_buf, buf, buf_len, n_type,
+-                                ctx->rt, (DynBufReallocFunc *)js_realloc_rt);
++                                ctx, (DynBufReallocFunc *)js_realloc);
+     js_free(ctx, buf);
+     if (out_len < 0)
+         return JS_EXCEPTION;
+@@ -46959,7 +47050,10 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
+                                   sizeof(error_msg), str, len, re_flags, ctx);
+     JS_FreeCString(ctx, str);
+     if (!re_bytecode_buf) {
+-        JS_ThrowSyntaxError(ctx, "%s", error_msg);
++        if (!strcmp(error_msg, "interrupted"))
++            JS_ThrowInterrupted(ctx);
++        else
++            JS_ThrowSyntaxError(ctx, "%s", error_msg);
+         return JS_EXCEPTION;
+     }
+ 
+@@ -47330,10 +47424,17 @@ bool lre_check_stack_overflow(void *opaque, size_t alloca_size)
+     return js_check_stack_overflow(ctx->rt, alloca_size);
+ }
+ 
++const volatile int *lre_get_interrupt_counter(void *opaque)
++{
++    JSContext *ctx = opaque;
++    return &ctx->interrupt_counter;
++}
++
+ int lre_check_timeout(void *opaque)
+ {
+     JSContext *ctx = opaque;
+     JSRuntime *rt = ctx->rt;
++    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+     return (rt->interrupt_handler &&
+             rt->interrupt_handler(rt, rt->interrupt_opaque));
+ }
+@@ -50027,6 +50128,8 @@ static int js_proxy_get_own_property_names(JSContext *ctx,
+     /* check duplicate properties (XXX: inefficient, could store the
+      * properties an a temporary object to use the hash) */
+     for(i = 1; i < len; i++) {
++        if (js_poll_interrupts(ctx))
++            goto fail;
+         if (find_prop_key(tab, i, tab[i].atom) >= 0) {
+             JS_ThrowTypeError(ctx, "proxy: duplicate property");
+             goto fail;
+@@ -50046,6 +50149,8 @@ static int js_proxy_get_own_property_names(JSContext *ctx,
+                                JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK))
+         goto fail;
+     for(i = 0; i < len2; i++) {
++        if (js_poll_interrupts(ctx))
++            goto fail;
+         if (s->is_revoked) {
+             JS_ThrowTypeErrorRevokedProxy(ctx);
+             goto fail;
+@@ -50704,6 +50809,7 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+         }
+         wr->kind = JS_WEAK_REF_KIND_MAP;
+         wr->u.map_record = mr;
++        mr->weak_ref = wr;
+         insert_weakref_record(key, wr);
+         mr->key = unsafe_unconst(key);
+     } else {
+@@ -50719,33 +50825,13 @@ static JSMapRecord *map_add_record(JSContext *ctx, JSMapState *s,
+     return mr;
+ }
+ 
+-/* Remove the weak reference from the object weak
+-   reference list. we don't use a doubly linked list to
+-   save space, assuming a given object has few weak
+-       references to it */
+-static void delete_map_weak_ref(JSRuntime *rt, JSMapRecord *mr)
+-{
+-    JSWeakRefRecord **pwr, *wr;
+-
+-    pwr = get_first_weak_ref(mr->key);
+-    for(;;) {
+-        wr = *pwr;
+-        assert(wr != NULL);
+-        if (wr->kind == JS_WEAK_REF_KIND_MAP && wr->u.map_record == mr)
+-            break;
+-        pwr = &wr->next_weak_ref;
+-    }
+-    *pwr = wr->next_weak_ref;
+-    js_free_rt(rt, wr);
+-}
+-
+ static void map_delete_record(JSRuntime *rt, JSMapState *s, JSMapRecord *mr)
+ {
+     if (mr->empty)
+         return;
+     list_del(&mr->hash_link);
+     if (s->is_weak) {
+-        delete_map_weak_ref(rt, mr);
++        delete_weakref_record(rt, mr->weak_ref);
+     } else {
+         JS_FreeValueRT(rt, mr->key);
+     }
+@@ -51063,7 +51149,7 @@ static void js_map_finalizer(JSRuntime *rt, JSValueConst val)
+             mr = list_entry(el, JSMapRecord, link);
+             if (!mr->empty) {
+                 if (s->is_weak)
+-                    delete_map_weak_ref(rt, mr);
++                    delete_weakref_record(rt, mr->weak_ref);
+                 else
+                     JS_FreeValueRT(rt, mr->key);
+                 JS_FreeValueRT(rt, mr->value);
+@@ -57598,6 +57684,14 @@ static int js_TA_cmp_generic(const void *a, const void *b, void *opaque) {
+     return cmp;
+ }
+ 
++static int js_TA_sort_stop(void *opaque)
++{
++    struct TA_sort_context *psc = opaque;
++    if (!psc->exception && js_poll_interrupts(psc->ctx))
++        psc->exception = 1;
++    return psc->exception;
++}
++
+ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
+                                    int argc, JSValueConst *argv)
+ {
+@@ -57687,8 +57781,8 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
+             for(i = 0; i < len; i++)
+                 array_idx[i] = i;
+             tsc.elt_size = elt_size;
+-            rqsort(array_idx, len, sizeof(array_idx[0]),
+-                   js_TA_cmp_generic, &tsc);
++            rqsort_stop(array_idx, len, sizeof(array_idx[0]),
++                        js_TA_cmp_generic, &tsc, js_TA_sort_stop);
+             if (tsc.exception)
+                 goto fail;
+             // per spec: typed array can be detached mid-iteration
+@@ -57740,7 +57834,8 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
+         done:
+             js_free(ctx, array_idx);
+         } else {
+-            rqsort(p->u.array.u.ptr, len, elt_size, cmpfun, &tsc);
++            rqsort_stop(p->u.array.u.ptr, len, elt_size, cmpfun, &tsc,
++                        js_TA_sort_stop);
+             if (tsc.exception)
+                 return JS_EXCEPTION;
+         }
+@@ -59202,6 +59297,7 @@ bool JS_IsSameValueZero(JSContext *ctx, JSValueConst op1, JSValueConst op2)
+ typedef struct JSWeakRefData {
+     JSValueConst target;
+     JSValue obj;
++    JSWeakRefRecord *weak_ref;
+ } JSWeakRefData;
+ 
+ static JSWeakRefData js_weakref_sentinel;
+@@ -59212,20 +59308,8 @@ static void js_weakref_finalizer(JSRuntime *rt, JSValueConst val)
+     if (!wrd || wrd == &js_weakref_sentinel)
+         return;
+ 
+-    /* Delete weak ref */
+-    JSWeakRefRecord **pwr, *wr;
+-
+-    pwr = get_first_weak_ref(wrd->target);
+-    for(;;) {
+-        wr = *pwr;
+-        assert(wr != NULL);
+-        if (wr->kind == JS_WEAK_REF_KIND_WEAK_REF && wr->u.weak_ref_data == wrd)
+-            break;
+-        pwr = &wr->next_weak_ref;
+-    }
+-    *pwr = wr->next_weak_ref;
++    delete_weakref_record(rt, wrd->weak_ref);
+     js_free_rt(rt, wrd);
+-    js_free_rt(rt, wr);
+ }
+ 
+ static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
+@@ -59255,6 +59339,7 @@ static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
+     wrd->obj = obj;
+     wr->kind = JS_WEAK_REF_KIND_WEAK_REF;
+     wr->u.weak_ref_data = wrd;
++    wrd->weak_ref = wr;
+     insert_weakref_record(arg, wr);
+ 
+     JS_SetOpaqueInternal(obj, wrd);
+@@ -59286,6 +59371,7 @@ typedef struct JSFinRecEntry {
+     JSValueConst target;
+     JSValue held_val;
+     JSValue token;
++    JSWeakRefRecord *weak_ref;
+ } JSFinRecEntry;
+ 
+ typedef struct JSFinalizationRegistryData {
+@@ -59294,22 +59380,6 @@ typedef struct JSFinalizationRegistryData {
+     JSValue cb;
+ } JSFinalizationRegistryData;
+ 
+-static void delete_finrec_weakref(JSRuntime *rt, JSFinRecEntry *fre)
+-{
+-    JSWeakRefRecord **pwr, *wr;
+-
+-    pwr = get_first_weak_ref(fre->target);
+-    for(;;) {
+-        wr = *pwr;
+-        assert(wr != NULL);
+-        if (wr->kind == JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY && wr->u.fin_rec_entry == fre)
+-            break;
+-        pwr = &wr->next_weak_ref;
+-    }
+-    *pwr = wr->next_weak_ref;
+-    js_free_rt(rt, wr);
+-}
+-
+ static void js_finrec_finalizer(JSRuntime *rt, JSValueConst val)
+ {
+     JSFinalizationRegistryData *frd = JS_GetOpaque(val, JS_CLASS_FINALIZATION_REGISTRY);
+@@ -59319,7 +59389,7 @@ static void js_finrec_finalizer(JSRuntime *rt, JSValueConst val)
+            by freeing a token / held value. */
+         list_for_each_safe(el, el1, &frd->entries) {
+             JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
+-            delete_finrec_weakref(rt, fre);
++            delete_weakref_record(rt, fre->weak_ref);
+         }
+         /* second pass to actually free all objects. */
+         list_for_each_safe(el, el1, &frd->entries) {
+@@ -59408,6 +59478,7 @@ static JSValue js_finrec_register(JSContext *ctx, JSValueConst this_val,
+     list_add_tail(&fre->link, &frd->entries);
+     wr->kind = JS_WEAK_REF_KIND_FINALIZATION_REGISTRY_ENTRY;
+     wr->u.fin_rec_entry = fre;
++    fre->weak_ref = wr;
+     insert_weakref_record(target, wr);
+ 
+     return JS_UNDEFINED;
+@@ -59429,7 +59500,7 @@ static JSValue js_finrec_unregister(JSContext *ctx, JSValueConst this_val, int a
+         JSFinRecEntry *fre = list_entry(el, JSFinRecEntry, link);
+         if (js_same_value(ctx, fre->token, token)) {
+             list_del(&fre->link);
+-            delete_finrec_weakref(ctx->rt, fre);
++            delete_weakref_record(ctx->rt, fre->weak_ref);
+             JS_FreeValue(ctx, fre->held_val);
+             JS_FreeValue(ctx, fre->token);
+             js_free(ctx, fre);
+@@ -59583,9 +59654,22 @@ static void insert_weakref_record(JSValueConst target,
+     JSWeakRefRecord **pwr = get_first_weak_ref(target);
+     /* Add the weak reference */
+     wr->next_weak_ref = *pwr;
++    wr->pprev_weak_ref = pwr;
++    if (*pwr)
++        (*pwr)->pprev_weak_ref = &wr->next_weak_ref;
+     *pwr = wr;
+ }
+ 
++/* Remove a weak reference from its target and free it. Must not search: one
++   object can have a million of them, and a finalizer can't be interrupted. */
++static void delete_weakref_record(JSRuntime *rt, JSWeakRefRecord *wr)
++{
++    *wr->pprev_weak_ref = wr->next_weak_ref;
++    if (wr->next_weak_ref)
++        wr->next_weak_ref->pprev_weak_ref = wr->pprev_weak_ref;
++    js_free_rt(rt, wr);
++}
++
+ /* CallSite */
+ 
+ static void js_callsite_finalizer(JSRuntime *rt, JSValueConst val)
+diff --git a/src/External/quickjs/quickjs.h b/src/External/quickjs/quickjs.h
+index d20f0e3..451389c 100644
+--- a/src/External/quickjs/quickjs.h
++++ b/src/External/quickjs/quickjs.h
+@@ -1140,6 +1140,8 @@ JS_EXTERN void JS_SetHostPromiseRejectionTracker(JSRuntime *rt, JSHostPromiseRej
+ /* return != 0 if the JS code needs to be interrupted */
+ typedef int JSInterruptHandler(JSRuntime *rt, void *opaque);
+ JS_EXTERN void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
++/* call the interrupt handler at the next poll; async-signal-safe */
++JS_EXTERN void JS_RequestInterrupt(JSContext *ctx);
+ /* if can_block is true, Atomics.wait() can be used */
+ JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
+ /* set the [IsHTMLDDA] internal slot */
 diff --git a/src/WallpaperEngine/Application/ApplicationContext.cpp b/src/WallpaperEngine/Application/ApplicationContext.cpp
 index e86f750b..8091b6ef 100644
 --- a/src/WallpaperEngine/Application/ApplicationContext.cpp
@@ -11393,7 +12239,7 @@ index 60ab9d6c..90b193f5 100644
      ScriptEngine& getEngine () const { return m_engine; }
  
 diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.cpp b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
-index b4ff0489..c555271c 100644
+index b4ff0489..c96259c4 100644
 --- a/src/WallpaperEngine/Scripting/ScriptEngine.cpp
 +++ b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
 @@ -1,4 +1,6 @@
@@ -11549,17 +12395,37 @@ index b4ff0489..c555271c 100644
      this->m_context = JS_NewContext (this->m_runtime);
  
      if (!this->m_context) {
-@@ -205,6 +251,9 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+@@ -205,6 +251,29 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
  	sLog.exception ("ScriptEngine: Failed to create JS context");
      }
  
++    // the handler only sets a number of this context, on the thread that runs it
++    struct sigaction action {};
++    action.sa_flags = SA_SIGINFO | SA_RESTART;
++    action.sa_sigaction = [] (int, siginfo_t* info, void*) {
++	if (info->si_code == SI_TIMER) {
++	    JS_RequestInterrupt (static_cast<JSContext*> (info->si_value.sival_ptr));
++	}
++    };
++    sigevent event {};
++    event.sigev_notify = SIGEV_THREAD_ID;
++    event.sigev_signo = SIGRTMAX - 2;
++    event.sigev_value.sival_ptr = this->m_context;
++    event._sigev_un._tid = gettid ();
++    this->m_hasPollTimer = sigaction (event.sigev_signo, &action, nullptr) == 0
++	&& timer_create (CLOCK_THREAD_CPUTIME_ID, &event, &this->m_pollTimer) == 0;
++
++    if (!this->m_hasPollTimer) {
++	sLog.error ("ScriptEngine: no timer, a script may be stopped late: ", strerror (errno));
++    }
++
 +    // the adapters and every native function find the engine through this
 +    JS_SetContextOpaque (this->m_context, this);
 +
      this->m_globalThis = JS_GetGlobalObject (this->m_context);
  
      this->m_adapters = {
-@@ -228,6 +277,23 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+@@ -228,6 +297,23 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
      this->m_modules.emplace (wecolor->getName (), std::move (wecolor));
  
      JS_SetModuleLoaderFunc (this->m_runtime, nullptr, scriptengine_module_loader, this);
@@ -11583,7 +12449,7 @@ index b4ff0489..c555271c 100644
      // setup scene objects and other things
      this->installBuiltins ();
      // add engine to the global
-@@ -246,16 +312,37 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+@@ -246,16 +332,37 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
      JS_DefinePropertyValueStr (
  	this->m_context, this->m_globalThis, "shared", JS_NewObject (this->m_context), JS_PROP_ENUMERABLE
      );
@@ -11623,15 +12489,19 @@ index b4ff0489..c555271c 100644
      JS_FreeValue (this->m_context, this->m_globalThis);
  
      this->m_adapters.vec4.reset ();
-@@ -269,7 +356,6 @@ ScriptEngine::~ScriptEngine () {
+@@ -269,8 +376,10 @@ ScriptEngine::~ScriptEngine () {
      this->m_sceneObject.reset ();
      this->m_scriptPropertiesObject.reset ();
      this->m_modules.clear ();
 -    this->m_scriptModules.clear ();
  
++    if (this->m_hasPollTimer) {
++	timer_delete (this->m_pollTimer);
++    }
      if (this->m_context) {
  	JS_FreeContext (this->m_context);
-@@ -292,6 +378,126 @@ static void logJSException (JSContext* ctx, const char* context) {
+     }
+@@ -292,6 +401,126 @@ static void logJSException (JSContext* ctx, const char* context) {
      JS_FreeValue (ctx, exc);
  }
  
@@ -11758,7 +12628,7 @@ index b4ff0489..c555271c 100644
  void ScriptEngine::installBuiltins () {
      if (this->m_builtinsInstalled || !this->m_context) {
  	return;
-@@ -553,7 +759,123 @@ void ScriptEngine::destroyLayer (ScriptLayerHandle handle) {
+@@ -553,7 +782,137 @@ void ScriptEngine::destroyLayer (ScriptLayerHandle handle) {
      this->m_layerInitialized.erase (handle);
  }
  
@@ -11769,6 +12639,17 @@ index b4ff0489..c555271c 100644
 +    return now.tv_sec * 1'000'000'000 + now.tv_nsec;
 +}
 +} // namespace
++
++void ScriptEngine::setPollTimer (const bool running) const {
++    if (!this->m_hasPollTimer) {
++	return;
++    }
++
++    // it repeats: a signal can hit QuickJS while it counts, and then changes nothing
++    const timespec time { .tv_sec = 0, .tv_nsec = running ? ScriptLimits::kPollTime : 0 };
++    const itimerspec spec { .it_interval = time, .it_value = time };
++    timer_settime (this->m_pollTimer, 0, &spec, nullptr);
++}
 +
 +ScriptEngine::Budget::Budget (ScriptEngine& engine, const int64_t limit) :
 +    m_engine (engine), m_owner (!engine.m_budgetActive) {
@@ -11782,6 +12663,7 @@ index b4ff0489..c555271c 100644
 +    engine.m_budgetLimit = limit;
 +    engine.m_usage.started = cpuTime ();
 +    engine.m_deadline = engine.m_usage.started + limit;
++    engine.setPollTimer (true);
 +}
 +
 +ScriptEngine::Budget::~Budget () {
@@ -11806,6 +12688,7 @@ index b4ff0489..c555271c 100644
 +
 +    this->m_engine.m_budgetActive = false;
 +    this->m_engine.m_deadline = 0;
++    this->m_engine.setPollTimer (false);
 +}
 +
 +bool ScriptEngine::overBudget () {
@@ -11822,6 +12705,7 @@ index b4ff0489..c555271c 100644
 +    if (this->m_deadline == 0) {
 +	this->m_budgetLimit = ScriptLimits::kFrameTime;
 +	this->m_deadline = now + this->m_budgetLimit;
++	this->setPollTimer (true);
 +    }
 +
 +    return this->m_interrupted = now > this->m_deadline;
@@ -11882,7 +12766,7 @@ index b4ff0489..c555271c 100644
      // check if there's an update method and run it
      JSValue function = JS_GetPropertyStr (this->m_context, module, name);
      ScopeGuard guard ([&] () { JS_FreeValue (this->m_context, function); });
-@@ -565,82 +887,592 @@ JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char
+@@ -565,83 +924,593 @@ JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char
      return JS_Call (this->m_context, function, module, argc, argv);
  }
  
@@ -12367,12 +13251,11 @@ index b4ff0489..c555271c 100644
 +	if (!this->storeResult (module, result, "update")) {
 +	    module.failed = true;
 +	}
-     }
- }
- 
--void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media) {
++    }
++}
++
 +void ScriptEngine::fillAudioBuffers () {
-     JSContext* ctx = this->m_context;
++    JSContext* ctx = this->m_context;
 +    JSValue buffers = JS_GetPropertyStr (ctx, this->m_globalThis, "__audioBuffers");
 +    int64_t count = 0;
 +    JS_GetLength (ctx, buffers, &count);
@@ -12456,12 +13339,13 @@ index b4ff0489..c555271c 100644
 +
 +	    JS_FreeValue (this->m_context, applyResult);
 +	}
-+    }
+     }
 +
 +    JS_FreeValue (this->m_context, changed);
 +    return any;
-+}
-+
+ }
+ 
+-void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media) {
 +unsigned ScriptEngine::changedMediaEvents (const Media::MediaSource::MediaInfo& media) const {
 +    const auto& sent = this->m_mediaSent;
 +
@@ -12492,8 +13376,8 @@ index b4ff0489..c555271c 100644
 +    }
 +
 +    const Budget budget (*this, ScriptLimits::kFrameTime);
-+    JSContext* ctx = this->m_context;
-+
+     JSContext* ctx = this->m_context;
+ 
 +    this->m_mediaSent = {
 +	.any = true,
 +	.title = media.title,
@@ -12503,10 +13387,11 @@ index b4ff0489..c555271c 100644
 +	.position = media.position,
 +	.duration = media.duration,
 +    };
- 
++
      DynamicValue primaryColorValue (glm::vec3 (0.12f, 0.12f, 0.12f));
      DynamicValue secondaryColorValue (glm::vec3 (0.0f, 0.0f, 0.0f));
-@@ -666,8 +1498,9 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+     DynamicValue tertiaryColorValue (glm::vec3 (0.25f, 0.25f, 0.25f));
+@@ -666,8 +1535,9 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
  
      JSValue mediaTimelineEvent = JS_NewObject (ctx);
  
@@ -12518,7 +13403,7 @@ index b4ff0489..c555271c 100644
  
      JSValue mediaThumbnailEvent = JS_NewObject (ctx);
  
-@@ -682,17 +1515,34 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+@@ -682,17 +1552,34 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
      JSValue mediaTimelineArgs[] = { mediaTimelineEvent };
      JSValue mediaThumbnailArgs[] = { mediaThumbnailEvent };
  
@@ -12535,11 +13420,7 @@ index b4ff0489..c555271c 100644
 +	{ MediaThumbnail, "mediaThumbnailChanged", mediaThumbnailArgs },
 +    };
 +    const auto modules = this->modules ();
- 
--	JS_FreeValue (ctx, result1);
--	JS_FreeValue (ctx, result2);
--	JS_FreeValue (ctx, result3);
--	JS_FreeValue (ctx, result4);
++
 +    for (const auto& module : *modules) {
 +	// player signals can arrive during setup, before init (): those scripts get the state from the startup replay
 +	if (!module->started) {
@@ -12557,13 +13438,17 @@ index b4ff0489..c555271c 100644
 +	    if (!this->stopOverrun (module.get (), module->key, name) && JS_IsException (result)) {
 +		logJSException (ctx, (module->key + "." + name).c_str ());
 +	    }
-+
+ 
+-	JS_FreeValue (ctx, result1);
+-	JS_FreeValue (ctx, result2);
+-	JS_FreeValue (ctx, result3);
+-	JS_FreeValue (ctx, result4);
 +	    JS_FreeValue (ctx, result);
 +	}
      }
  
      // free all created objects as we don't keep a ref to them anymore
-@@ -700,4 +1550,169 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+@@ -700,4 +1587,169 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
      JS_FreeValue (ctx, playbackEvent);
      JS_FreeValue (ctx, mediaTimelineEvent);
      JS_FreeValue (ctx, mediaThumbnailEvent);
@@ -12736,10 +13621,16 @@ index b4ff0489..c555271c 100644
 +    }
 +}
 diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.h b/src/WallpaperEngine/Scripting/ScriptEngine.h
-index 8fba5b7f..883ad6e2 100644
+index 8fba5b7f..0bf7442e 100644
 --- a/src/WallpaperEngine/Scripting/ScriptEngine.h
 +++ b/src/WallpaperEngine/Scripting/ScriptEngine.h
-@@ -13,6 +13,7 @@
+@@ -8,11 +8,13 @@
+ #include "SceneObject.h"
+ 
+ #include <chrono>
++#include <ctime>
+ #include <future>
+ #include <map>
  #include <memory>
  #include <optional>
  #include <string>
@@ -12747,7 +13638,7 @@ index 8fba5b7f..883ad6e2 100644
  #include <unordered_map>
  #include <unordered_set>
  
-@@ -42,11 +43,80 @@ using namespace WallpaperEngine::Data::Model;
+@@ -42,11 +44,85 @@ using namespace WallpaperEngine::Data::Model;
  using ScriptLayerHandle = int;
  static constexpr ScriptLayerHandle kInvalidLayerHandle = 0;
  
@@ -12766,6 +13657,11 @@ index 8fba5b7f..883ad6e2 100644
 +    static constexpr size_t kMemory = 256u << 20;
 +    /** the main thread has 8 MB, and a script can call back into the engine from the bottom of its own stack */
 +    static constexpr size_t kStack = 1u << 20;
++    /**
++     * QuickJS asks for the time every 10000 steps, but one step can be a built-in function working on 100 MB. While
++     * scripts run for longer than this, a timer has it ask again. Nothing honest gets here, so no signal is ever sent
++     */
++    static constexpr long kPollTime = 100'000'000;
 +    /** localStorage file of one wallpaper; browsers allow about the same */
 +    static constexpr size_t kStorage = 5u << 20;
 +}
@@ -12829,7 +13725,7 @@ index 8fba5b7f..883ad6e2 100644
      };
      struct JSObjectAdapters {
  	std::unique_ptr<Adapters::VectorAdapter<4>> vec4;
-@@ -63,8 +133,38 @@ public:
+@@ -63,8 +139,38 @@ public:
      JSRuntime* getRuntime () const { return m_runtime; }
      JSContext* getContext () const { return m_context; }
      JSValue getGlobalThis () const { return m_globalThis; }
@@ -12869,7 +13765,7 @@ index 8fba5b7f..883ad6e2 100644
  
      /**
       * Evaluate a WallpaperEngine script's update() function.
-@@ -75,6 +175,11 @@ public:
+@@ -75,6 +181,11 @@ public:
       */
      void queueScript (const std::string& key, DynamicValue& currentValue, ScriptableObject& object);
  
@@ -12881,7 +13777,7 @@ index 8fba5b7f..883ad6e2 100644
      /**
       * Runs a frame tick in the javascript engine. Dispatches any pending events,
       * timeouts, intervals AND calls any update() functions.
-@@ -143,7 +248,6 @@ private:
+@@ -143,7 +254,6 @@ private:
  
      void installBuiltins ();
  
@@ -12889,7 +13785,7 @@ index 8fba5b7f..883ad6e2 100644
  
      // Installs globalThis.__layers and related helpers. Called lazily.
      void ensureLayerRegistry ();
-@@ -159,9 +263,112 @@ private:
+@@ -159,9 +269,116 @@ private:
      std::unique_ptr<ScriptPropertiesObject> m_scriptPropertiesObject;
  
      std::map<std::string, std::unique_ptr<Modules::ScriptModule>> m_modules = {};
@@ -12925,6 +13821,10 @@ index 8fba5b7f..883ad6e2 100644
 +    /** CPU time at which the running script is interrupted; 0 when none runs */
 +    int64_t m_deadline = 0;
 +    int64_t m_budgetLimit = ScriptLimits::kFrameTime;
++    /** runs on the CPU time of this thread, only while scripts do */
++    timer_t m_pollTimer = {};
++    bool m_hasPollTimer = false;
++    void setPollTimer (bool running) const;
 +    bool m_interrupted = false;
 +    int m_overruns = 0;
 +    /** too many overruns, or the engine is stopping: no script code runs any more */

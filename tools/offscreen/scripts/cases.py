@@ -109,8 +109,27 @@ script("x_nested_quine","globalThis.go=()=>thisScene.createLayer({image:'models/
 script("x_mem_hoard","globalThis.a=[]; let n=0; export function update(v){ n++; if(n>5) try{ for(let i=0;i<200;i++) a.push(new Uint8Array(1<<20).fill(1)) }catch(e){ if(n==20) console.log('END '+e) } return v }",objs=[obj(id=2,name='b',alpha={"value":1.0,"script":"export function update(v){ return thisLayer.origin.add(1).x>0?0.5:1 }"})])
 script("x_mem_vectors","globalThis.a=[]; let n=0; export function update(v){ n++; if(n>5) try{ for(let i=0;i<100000;i++) a.push(thisLayer.origin) }catch(e){ if(n==20) console.log('END '+a.length+' '+e) } return v }")
 script("x_log_forever",upd("while(true){ console.log('spam') }"))
-script("x_native_len",upd("Array.prototype.indexOf.call({length:2**53-1},1)"))
-script("x_native_repeat",upd("while(true) 'x'.repeat(1e8)"))
+# loops inside QuickJS's own functions, and steps so long that counting them says nothing about the time
+OTHER=[obj(id=2,name='b',alpha={"value":1.0,"script":"let n=0; export function update(v){ if(++n==60) console.log('OTHER RUNS'); return v }"})]
+HUGE="{length:2**53-1}"; INF="Array.prototype.values.call({length:2**32-1})"
+for name, body in {
+    "len": f"Array.prototype.indexOf.call({HUGE},1)", "repeat": "while(true) 'x'.repeat(1e8)", "pad": "while(true) 'x'.padStart(1e8,'ab')",
+    "catch": f"while(true){{ try{{ Array.prototype.includes.call({HUGE},1) }}catch(e){{}} }}",
+    "join": f"Array.prototype.join.call({HUGE},'')", "fill": f"const u=new Uint8Array(4); Object.defineProperty(u,'length',{{value:2**53-1}}); Array.prototype.fill.call(u,1)",
+    "reverse": f"Array.prototype.reverse.call({HUGE})", "sort": f"Array.prototype.sort.call({HUGE})", "splice": f"Array.prototype.splice.call({HUGE},0,1)",
+    "flat": "let a=[]; for(let i=0;i<60;i++) a=[a,a]; a.flat(Infinity)", "sort_strings": "const a='x'.repeat(3e7)+'a',b='x'.repeat(3e7)+'b',q=[]; for(let i=0;i<1e5;i++) q.push(i&1?a:b); q.sort()",
+    "find_strings": "const a='x'.repeat(3e7)+'a',b='x'.repeat(3e7)+'b'; new Array(1e6).fill(a).indexOf(b)", "typed": "const u=new Uint8Array(1e8); while(true) u.sort().fill(1)",
+    "search": "const a='a'.repeat(5e7),b='a'.repeat(2e7)+'b'; a.indexOf(b)", "replace": "const a='a'.repeat(5e7),b='a'.repeat(2e7)+'b'; a.replaceAll(b,'')", "split": "const a='a'.repeat(5e7),b='a'.repeat(2e7)+'b'; a.split(b)",
+    "subst": "'a'.repeat(1e7).replaceAll('','$&'.repeat(1e6))", "iter": f"{INF}.drop(2**31).next()", "set": f"new Set().union({{size:0,has(){{}},keys:()=>{INF}}})",
+    "json_out": "const o={}; for(let i=0;i<1e5;i++) o['a'+i]=undefined; JSON.stringify(new Array(1e6).fill(o))", "json_in": "const s='['+'1,'.repeat(1e6)+'1]'; while(true) JSON.parse(s)",
+    "proxy": "const k=[]; for(let i=0;i<4e5;i++) k.push('a'+i); Object.keys(new Proxy({},{ownKeys:()=>k}))", "regex": "new RegExp('a'.repeat(1e6)+'b').test('a'.repeat(1e8))",
+    "regex_make": "while(true) new RegExp('[a-z]'.repeat(3e5),'iu')", "bigint": "const a=2n**500000n-1n; while(true) a*a",
+    "compile": "let s=''; for(let i=0;i<4e4;i++) s+='#a'+i+';'; while(true) (0,eval)('(class{'+s+'})')"}.items():
+    script("x_native_"+name,upd(body),objs=OTHER)
+script("x_native_load",f"Array.prototype.indexOf.call({HUGE},1); export function update(v){{return v}}",objs=OTHER)
+# these took minutes and nothing could stop them: a finalizer looking for its record, sorting a run of accents
+script("x_native_weak",upd("const k={}; let a=[]; for(let i=0;i<4e5;i++) a.push(new WeakRef(k)); a.length=0; console.log('WEAK DONE')"),objs=OTHER)
+script("x_native_accents",upd("const s=('a'+'\\u0316\\u0301'.repeat(2e6)).normalize('NFD'); console.log('ACCENTS '+s.length+' '+s.charCodeAt(1).toString(16)+' '+s.charCodeAt(4e6).toString(16))"),objs=OTHER)
 script("x_storage_ok","let n=0; export function update(v){ n++; if(n==3){ localStorage.set('a',{q:1}); localStorage.set('big','x'.repeat(6<<20)); localStorage.set('b','two'); localStorage.set('big','small'); console.log('GOT '+JSON.stringify([localStorage.get('a'),localStorage.get('big'),localStorage.get('b')])) } return v }")
 MK="thisScene.createLayer({image:'models/util/solidlayer.json',origin:'0 0 0',size:'10 10'})"
 # the new layer gets this one's id, so registering its own scale drops the running script
