@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 3de95dee..194f0dd9 100644
+index 3de95dee..85c66f6b 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -46,7 +46,9 @@ set(KISSFFT_TOOLS OFF)
@@ -21,7 +21,16 @@ index 3de95dee..194f0dd9 100644
      src/WallpaperEngine/Render/Objects/CSound.h
      src/WallpaperEngine/Render/Objects/CSound.cpp
      src/WallpaperEngine/Render/Objects/CParticle.h
-@@ -450,6 +453,8 @@ set(COMMON_SOURCES
+@@ -443,6 +446,8 @@ set(COMMON_SOURCES
+ 
+     src/WallpaperEngine/Render/CFBO.h
+     src/WallpaperEngine/Render/CFBO.cpp
++    src/WallpaperEngine/Render/VideoMemory.h
++    src/WallpaperEngine/Render/VideoMemory.cpp
+     src/WallpaperEngine/Render/Objects/Effects/CPass.h
+     src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+ 
+@@ -450,6 +455,8 @@ set(COMMON_SOURCES
      src/WallpaperEngine/WebBrowser/CEF/RenderHandler.h
      src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp
      src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
@@ -30,7 +39,7 @@ index 3de95dee..194f0dd9 100644
      src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
      src/WallpaperEngine/WebBrowser/CEF/BrowserApp.h
      src/WallpaperEngine/WebBrowser/CEF/SubprocessApp.cpp
-@@ -478,6 +483,7 @@ set(COMMON_SOURCES
+@@ -478,6 +485,7 @@ set(COMMON_SOURCES
      src/WallpaperEngine/Data/Utils/TypeCaster.h
      src/WallpaperEngine/Data/Utils/BinaryReader.cpp
      src/WallpaperEngine/Data/Utils/BinaryReader.h
@@ -38,7 +47,7 @@ index 3de95dee..194f0dd9 100644
      src/WallpaperEngine/Data/Utils/MemoryStream.h
      src/WallpaperEngine/Data/Utils/SFINAE.h
      src/WallpaperEngine/Data/Parsers/DynamicValueParser.h
-@@ -689,6 +695,10 @@ add_executable(linux-wallpaperengine
+@@ -689,6 +697,10 @@ add_executable(linux-wallpaperengine
      src/main.cpp)
  
  target_link_libraries (linux-wallpaperengine PUBLIC linux-wallpaperengine-lib)
@@ -4036,10 +4045,10 @@ index 300a30ca..b7f6db44 100644
  }
 \ No newline at end of file
 diff --git a/src/WallpaperEngine/Render/CFBO.cpp b/src/WallpaperEngine/Render/CFBO.cpp
-index d925d8f0..efadc2ae 100644
+index d925d8f0..b9931203 100644
 --- a/src/WallpaperEngine/Render/CFBO.cpp
 +++ b/src/WallpaperEngine/Render/CFBO.cpp
-@@ -7,6 +7,49 @@ CFBO::CFBO (
+@@ -7,6 +7,54 @@ CFBO::CFBO (
      std::string name, const TextureFormat format, const uint32_t flags, const float scale, uint32_t realWidth,
      uint32_t realHeight, uint32_t textureWidth, uint32_t textureHeight
  ) : m_scale (scale), m_name (std::move (name)), m_format (format), m_flags (flags) {
@@ -4069,7 +4078,7 @@ index d925d8f0..efadc2ae 100644
 +    this->m_frames.push_back (frame);
 +}
 +
-+void CFBO::createStorage () const {
++void CFBO::createStorage (const bool needed) const {
 +    // this can run in the middle of a draw call's setup, so everything touched is put back at the end
 +    GLint previousDraw = 0, previousRead = 0, previousTexture = 0;
 +    GLboolean previousMask[4] = {};
@@ -4083,13 +4092,18 @@ index d925d8f0..efadc2ae 100644
 +
 +    // the unnamed one stands in for the image of a layer without a texture. Nothing draws to it, so a single
 +    // transparent pixel reads the same (shaders get the layer's size from getResolution)
-+    const auto width = this->m_name.empty () ? 1 : static_cast<GLsizei> (this->m_resolution.x);
-+    const auto height = this->m_name.empty () ? 1 : static_cast<GLsizei> (this->m_resolution.y);
++    const bool fits = this->m_name.empty ()
++	|| this->m_memory.resize (
++	    static_cast<size_t> (this->m_resolution.x) * static_cast<size_t> (this->m_resolution.y) * 4, this->m_name,
++	    needed
++	);
++    const auto width = this->m_name.empty () || !fits ? 1 : static_cast<GLsizei> (this->m_resolution.x);
++    const auto height = this->m_name.empty () || !fits ? 1 : static_cast<GLsizei> (this->m_resolution.y);
 +
      // create an empty texture that'll be free'd so the FBO is transparent
      constexpr GLenum drawBuffers[1] = { GL_COLOR_ATTACHMENT0 };
      // create the main framebuffer
-@@ -17,16 +60,16 @@ CFBO::CFBO (
+@@ -17,16 +65,16 @@ CFBO::CFBO (
      // bind the new texture to set settings on it
      glBindTexture (GL_TEXTURE_2D, this->m_texture);
      // give OpenGL an empty image
@@ -4109,7 +4123,7 @@ index d925d8f0..efadc2ae 100644
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
      } else {
-@@ -34,7 +77,7 @@ CFBO::CFBO (
+@@ -34,7 +82,7 @@ CFBO::CFBO (
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
      }
  
@@ -4118,7 +4132,7 @@ index d925d8f0..efadc2ae 100644
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
      } else {
-@@ -51,7 +94,7 @@ CFBO::CFBO (
+@@ -51,7 +99,7 @@ CFBO::CFBO (
  
      // ensure first framebuffer is okay
      if (glCheckFramebufferStatus (GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -4127,7 +4141,7 @@ index d925d8f0..efadc2ae 100644
      }
  
      // Layer framebuffers must start transparent. The scene clear color is often opaque,
-@@ -62,21 +105,13 @@ CFBO::CFBO (
+@@ -62,21 +110,24 @@ CFBO::CFBO (
      glClear (GL_COLOR_BUFFER_BIT);
      glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
  
@@ -4135,7 +4149,11 @@ index d925d8f0..efadc2ae 100644
 -
 -    // create the textureframe entries
 -    const auto frame = std::make_shared<Frame> ();
--
++    if (!fits) {
++	// nothing drawn here arrives, or the one pixel would fill the whole layer with its colour
++	glDrawBuffer (GL_NONE);
++    }
+ 
 -    frame->frameNumber = 0;
 -    frame->frametime = 0;
 -    frame->height1 = textureHeight;
@@ -4144,8 +4162,6 @@ index d925d8f0..efadc2ae 100644
 -    frame->width2 = realWidth;
 -    frame->x = 0;
 -    frame->y = 0;
--
--    this->m_frames.push_back (frame);
 +    glColorMask (previousMask[0], previousMask[1], previousMask[2], previousMask[3]);
 +    if (previousScissor) {
 +	glEnable (GL_SCISSOR_TEST);
@@ -4153,10 +4169,17 @@ index d925d8f0..efadc2ae 100644
 +    glBindTexture (GL_TEXTURE_2D, previousTexture);
 +    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, previousDraw);
 +    glBindFramebuffer (GL_READ_FRAMEBUFFER, previousRead);
++}
+ 
+-    this->m_frames.push_back (frame);
++void CFBO::createNow () const {
++    if (this->m_framebuffer == GL_NONE) {
++	this->createStorage (true);
++    }
  }
  
  CFBO::~CFBO () {
-@@ -93,11 +128,23 @@ TextureFormat CFBO::getFormat () const { return this->m_format; }
+@@ -93,11 +144,23 @@ TextureFormat CFBO::getFormat () const { return this->m_format; }
  
  uint32_t CFBO::getFlags () const { return this->m_flags; }
  
@@ -4183,47 +4206,81 @@ index d925d8f0..efadc2ae 100644
  uint32_t CFBO::getTextureWidth (uint32_t imageIndex) const { return this->m_resolution.x; }
  
 diff --git a/src/WallpaperEngine/Render/CFBO.h b/src/WallpaperEngine/Render/CFBO.h
-index 88058046..4654adaa 100644
+index 88058046..ac9c484e 100644
 --- a/src/WallpaperEngine/Render/CFBO.h
 +++ b/src/WallpaperEngine/Render/CFBO.h
-@@ -40,9 +40,16 @@ public:
+@@ -3,6 +3,7 @@
+ #include <string>
+ 
+ #include "TextureProvider.h"
++#include "VideoMemory.h"
+ 
+ using namespace WallpaperEngine::Render;
+ 
+@@ -39,10 +40,23 @@ public:
+     void update () const override;
      bool isReady () const override;
  
++    /** For the buffer a wallpaper is drawn in: takes its memory now, before the layers can use it all up */
++    void createNow () const;
++
  private:
 -    GLuint m_framebuffer = GL_NONE;
 +    /**
 +     * Creates the framebuffer and its texture the first time something draws to it or reads it. Every image layer
 +     * has two layer-sized ones, and most layers of a big scene are hidden variants that never do either: Persona 5
 +     * held 4 GB of video memory in them. OpenGL's bindings are left as they were, since this happens mid-draw.
++     *
++     * Without video memory left (see VideoMemory) it stays a transparent pixel, so what uses it can't be seen.
 +     */
-+    void createStorage () const;
++    void createStorage (bool needed = false) const;
 +
 +    mutable GLuint m_framebuffer = GL_NONE;
      GLuint m_depthbuffer = GL_NONE;
 -    GLuint m_texture = GL_NONE;
 +    mutable GLuint m_texture = GL_NONE;
++    mutable VideoMemory::Share m_memory;
      glm::vec4 m_resolution = {};
      float m_scale = 0;
      std::string m_name = "";
 diff --git a/src/WallpaperEngine/Render/CTexture.cpp b/src/WallpaperEngine/Render/CTexture.cpp
-index 475c4822..ff2372cd 100644
+index 475c4822..511ffa07 100644
 --- a/src/WallpaperEngine/Render/CTexture.cpp
 +++ b/src/WallpaperEngine/Render/CTexture.cpp
-@@ -63,14 +63,24 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
- 	    if (this->m_header->freeImageFormat != FIF_UNKNOWN) {
- 		int fileChannels;
+@@ -1,7 +1,9 @@
+ #include "CTexture.h"
+ #include "WallpaperEngine/Logging/Log.h"
  
-+		// a small file can claim to unpack into gigabytes
-+		if (stbi_info_from_memory (
-+			reinterpret_cast<unsigned char*> (mipmap->uncompressedData.get ()), mipmap->uncompressedSize,
-+			&width, &height, &fileChannels
-+		    )
-+		    && (width > 16384 || height > 16384)) {
-+		    sLog.exception ("Image is too large: ", width, "x", height);
-+		}
++#include <algorithm>
+ #include <lz4.h>
++#include <ranges>
+ 
+ #define STB_IMAGE_IMPLEMENTATION
+ #include "RenderContext.h"
+@@ -22,6 +24,13 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
+ 	    sLog.exception ("Cannot load video texture, no mipmaps found");
+ 	}
+ 
++	// the player counts it, this only finds out in time that it won't fit
++	if (!VideoMemory::Share ().resize (
++		static_cast<size_t> (this->m_header->textureWidth) * this->m_header->textureHeight * 4, "a video"
++	    )) {
++	    sLog.exception ("Not enough video memory for the video texture");
++	}
 +
- 		dataptr = handle = stbi_load_from_memory (
- 		    reinterpret_cast<unsigned char*> (mipmap->uncompressedData.get ()), mipmap->uncompressedSize,
+ 	// generate the texture and set it up to be used by the player
+ 	this->m_textureID = new GLuint[1];
+ 	glGenTextures (1, this->m_textureID);
+@@ -42,6 +51,8 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
+ 	return;
+     }
+ 
++    this->reserveMemory (internalFormat);
++
+     // allocate texture ids list
+     this->m_textureID = new GLuint[this->m_header->imageCount];
+     // ask opengl for the correct amount of textures and framebuffers
+@@ -68,9 +79,10 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
  		    &width, &height, &fileChannels, 4
  		);
  	    } else {
@@ -4236,7 +4293,7 @@ index 475c4822..ff2372cd 100644
  		    textureFormat = GL_RED;
  		} else if (this->m_header->format == TextureFormat_RG88) {
  		    textureFormat = GL_RG;
-@@ -101,6 +111,11 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
+@@ -101,6 +113,11 @@ CTexture::CTexture (RenderContext& context, TextureUniquePtr header) :
  		stbi_image_free (handle);
  	    }
  
@@ -4248,8 +4305,89 @@ index 475c4822..ff2372cd 100644
  	    level++;
  	}
      }
+@@ -119,6 +136,49 @@ CTexture::~CTexture () {
+     delete[] this->m_textureID;
+ }
+ 
++void CTexture::reserveMemory (const GLint internalFormat) {
++    size_t bytes = 0;
++
++    for (const auto& mipmaps : this->m_header->images | std::views::values) {
++	for (const auto& mipmap : mipmaps) {
++	    int width = mipmap->width;
++	    int height = mipmap->height;
++	    int channels = 0;
++
++	    // a small file can claim to unpack into gigabytes
++	    if (this->m_header->freeImageFormat != FIF_UNKNOWN
++		&& stbi_info_from_memory (
++		    reinterpret_cast<unsigned char*> (mipmap->uncompressedData.get ()), mipmap->uncompressedSize, &width,
++		    &height, &channels
++		)
++		&& (width > 16384 || height > 16384)) {
++		sLog.exception ("Image is too large: ", width, "x", height);
++	    }
++
++	    const size_t pixels = static_cast<size_t> (std::max (width, 0)) * static_cast<size_t> (std::max (height, 0));
++
++	    switch (internalFormat) {
++		case GL_RGBA8:
++		    bytes += pixels * 4;
++		    break;
++		case GL_RG8:
++		    bytes += pixels * 2;
++		    break;
++		case GL_R8:
++		    bytes += pixels;
++		    break;
++		default:
++		    // compressed ones go to the card as they are
++		    bytes += mipmap->uncompressedSize;
++	    }
++	}
++    }
++
++    if (!this->m_memory.resize (bytes, "a texture")) {
++	sLog.exception ("Not enough video memory for the texture");
++    }
++}
++
+ void CTexture::setupResolution () {
+     if (this->isAnimated ()) {
+ 	this->m_resolution = { this->m_header->textureWidth, this->m_header->textureHeight, this->m_header->gifWidth,
+diff --git a/src/WallpaperEngine/Render/CTexture.h b/src/WallpaperEngine/Render/CTexture.h
+index 06f55373..25131ffe 100644
+--- a/src/WallpaperEngine/Render/CTexture.h
++++ b/src/WallpaperEngine/Render/CTexture.h
+@@ -2,6 +2,7 @@
+ 
+ #include "Helpers/ContextAware.h"
+ #include "TextureProvider.h"
++#include "VideoMemory.h"
+ #include "WallpaperEngine/Data/Assets/Texture.h"
+ #include "WallpaperEngine/VideoPlayback/MPV/GLPlayer.h"
+ 
+@@ -74,6 +75,10 @@ private:
+      * Determines the texture's internal storage format
+      */
+     GLint setupInternalFormat () const;
++    /**
++     * Counts the texture's video memory, throws if there isn't enough left
++     */
++    void reserveMemory (GLint internalFormat);
+     /**
+      * Prepares openGL parameters for loading texture data
+      */
+@@ -83,6 +88,7 @@ private:
+     TextureUniquePtr m_header;
+     /** OpenGL's texture ID */
+     GLuint* m_textureID = nullptr;
++    VideoMemory::Share m_memory;
+     /** Resolution vector of the texture */
+     glm::vec4 m_resolution {};
+     /** The video player in use */
 diff --git a/src/WallpaperEngine/Render/CWallpaper.cpp b/src/WallpaperEngine/Render/CWallpaper.cpp
-index d0f7eabb..b12fb422 100644
+index d0f7eabb..fa129b88 100644
 --- a/src/WallpaperEngine/Render/CWallpaper.cpp
 +++ b/src/WallpaperEngine/Render/CWallpaper.cpp
 @@ -6,6 +6,13 @@
@@ -4533,6 +4671,15 @@ index d0f7eabb..b12fb422 100644
      // write the framebuffer as is to the screen
      glBindBuffer (GL_ARRAY_BUFFER, this->m_texCoordBuffer);
      glDrawArrays (GL_TRIANGLES, 0, 6);
+@@ -319,6 +537,8 @@ void CWallpaper::setupFramebuffers () {
+ 	"_rt_FullFrameBuffer", TextureFormat_ARGB8888, clamp, 1.0, { width, height }, { width, height }
+     );
+ 
++    this->m_sceneFBO->createNow ();
++
+     this->alias ("_rt_MipMappedFrameBuffer", "_rt_FullFrameBuffer");
+ }
+ 
 diff --git a/src/WallpaperEngine/Render/CWallpaper.h b/src/WallpaperEngine/Render/CWallpaper.h
 index 87b2b07e..d18f77a8 100644
 --- a/src/WallpaperEngine/Render/CWallpaper.h
@@ -6614,7 +6761,7 @@ index b056412b..01e09e4c 100644
      const Sound& m_sound;
  };
 diff --git a/src/WallpaperEngine/Render/Objects/CText.cpp b/src/WallpaperEngine/Render/Objects/CText.cpp
-index 8368634f..5edabc65 100644
+index 8368634f..906b8896 100644
 --- a/src/WallpaperEngine/Render/Objects/CText.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CText.cpp
 @@ -1,5 +1,7 @@
@@ -6728,7 +6875,7 @@ index 8368634f..5edabc65 100644
  }
  
  void CText::initScriptLayer () {
-@@ -228,55 +287,202 @@ void CText::initScriptLayer () {
+@@ -228,55 +287,208 @@ void CText::initScriptLayer () {
      }
  }
  
@@ -6834,36 +6981,30 @@ index 8368634f..5edabc65 100644
 +		    current += word;
 +		    width += wordWidth;
 +		}
- 
--    int penX = 0;
--    int maxAscent = 0;
--    int maxDescent = 0;
++
 +		i = end;
 +	    }
- 
--    for (unsigned char c : text) {
--	if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
--	    continue;
++
 +	    wrapped.push_back (current);
- 	}
--	penX += slot->advance.x >> 6;
--	maxAscent = std::max (maxAscent, slot->bitmap_top);
--	maxDescent = std::max (maxDescent, static_cast<int> (slot->bitmap.rows) - slot->bitmap_top);
++	}
 +
 +	lines = std::move (wrapped);
 +    }
 +
 +    if (m_text.limitRows && m_text.maxRows > 0 && lines.size () > static_cast<size_t> (m_text.maxRows)) {
 +	lines.resize (static_cast<size_t> (m_text.maxRows));
-     }
++    }
  
--    const int width = std::max (1, penX);
--    const int height = std::max (1, maxAscent + maxDescent);
--    std::vector<uint8_t> pixels (static_cast<size_t> (width) * height, 0);
+-    int penX = 0;
+-    int maxAscent = 0;
+-    int maxDescent = 0;
 +    const int ascender = static_cast<int> (m_ftFace->size->metrics.ascender >> 6);
 +    const int descender = static_cast<int> (-(m_ftFace->size->metrics.descender >> 6));
 +    const int lineHeight = std::max (1, static_cast<int> (m_ftFace->size->metrics.height >> 6));
-+
+ 
+-    for (unsigned char c : text) {
+-	if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
+-	    continue;
 +    // the texture can't be larger than this, what sticks out is cut off. A font can claim any glyph width
 +    GLint maximumSide = 0;
 +    glGetIntegerv (GL_MAX_TEXTURE_SIZE, &maximumSide);
@@ -6877,20 +7018,36 @@ index 8368634f..5edabc65 100644
 +	    if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_DEFAULT) == 0) {
 +		width += static_cast<int> (slot->advance.x >> 6);
 +	    }
-+	}
+ 	}
+-	penX += slot->advance.x >> 6;
+-	maxAscent = std::max (maxAscent, slot->bitmap_top);
+-	maxDescent = std::max (maxDescent, static_cast<int> (slot->bitmap.rows) - slot->bitmap_top);
 +	lineWidths.push_back (width);
 +	widest = std::max (widest, width);
 +    }
 +
-+    const int blockWidth = static_cast<int> (std::min<int64_t> (widest, maximumSide));
-+    const int blockHeight = static_cast<int> (std::clamp<int64_t> (
++    int blockWidth = static_cast<int> (std::min<int64_t> (widest, maximumSide));
++    int blockHeight = static_cast<int> (std::clamp<int64_t> (
 +	static_cast<int64_t> (lines.size () - 1) * lineHeight + ascender + descender, 1,
 +	std::min<int64_t> (maximumSide, std::max<int64_t> (1, maximumArea / blockWidth))
 +    ));
++    if (!m_memory.resize (static_cast<size_t> (blockWidth) * blockHeight, "a text")) {
++	blockWidth = blockHeight = 1;
++	m_memory.resize (1, "a text", true);
++	lines.clear ();
+     }
+ 
+-    const int width = std::max (1, penX);
+-    const int height = std::max (1, maxAscent + maxDescent);
+-    std::vector<uint8_t> pixels (static_cast<size_t> (width) * height, 0);
 +    // glyphs drawn on top of each other do not make the block larger, but do take time
 +    int64_t drawBudget = maximumArea * 8;
 +    std::vector<uint8_t> pixels (static_cast<size_t> (blockWidth) * blockHeight, 0);
-+
+ 
+-    penX = 0;
+-    for (unsigned char c : text) {
+-	if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
+-	    continue;
 +    for (size_t l = 0; l < lines.size (); l++) {
 +	int64_t penX = 0;
 +
@@ -6901,11 +7058,7 @@ index 8368634f..5edabc65 100644
 +	}
 +
 +	const int64_t baseline = ascender + static_cast<int64_t> (l) * lineHeight;
- 
--    penX = 0;
--    for (unsigned char c : text) {
--	if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
--	    continue;
++
 +	if (baseline - 2 * static_cast<int64_t> (std::max (ascender, lineHeight)) > blockHeight) {
 +	    break;
  	}
@@ -6927,9 +7080,6 @@ index 8368634f..5edabc65 100644
 +		|| FT_Render_Glyph (slot, FT_RENDER_MODE_NORMAL) != 0) {
 +		continue;
 +	    }
-+
-+	    const auto& bmp = slot->bitmap;
-+	    const bool mono = bmp.pixel_mode == FT_PIXEL_MODE_MONO;
  
 -	for (unsigned int row = 0; row < bmp.rows; ++row) {
 -	    for (unsigned int col = 0; col < bmp.width; ++col) {
@@ -6937,6 +7087,9 @@ index 8368634f..5edabc65 100644
 -		const int dstY = originY + static_cast<int> (row);
 -		if (dstX < 0 || dstX >= width || dstY < 0 || dstY >= height) {
 -		    continue;
++	    const auto& bmp = slot->bitmap;
++	    const bool mono = bmp.pixel_mode == FT_PIXEL_MODE_MONO;
++
 +	    // a font can carry ready-made bitmaps with 1 bit, 2 bits or 4 bytes per pixel
 +	    if ((!mono && bmp.pixel_mode != FT_PIXEL_MODE_GRAY) || bmp.pitch < 0) {
 +		continue;
@@ -6966,7 +7119,7 @@ index 8368634f..5edabc65 100644
      }
  
      const bool firstUpload = (m_texture == 0);
-@@ -285,7 +491,7 @@ void CText::rebuildTextureFrom (const std::string& text) {
+@@ -285,7 +497,7 @@ void CText::rebuildTextureFrom (const std::string& text) {
      }
      glBindTexture (GL_TEXTURE_2D, m_texture);
      glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
@@ -6975,7 +7128,7 @@ index 8368634f..5edabc65 100644
      if (firstUpload) {
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-@@ -293,8 +499,11 @@ void CText::rebuildTextureFrom (const std::string& text) {
+@@ -293,8 +505,11 @@ void CText::rebuildTextureFrom (const std::string& text) {
  	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
      }
  
@@ -6989,7 +7142,7 @@ index 8368634f..5edabc65 100644
      m_lastRenderedText = text;
  
      uploadQuadVertices ();
-@@ -337,18 +546,30 @@ void CText::buildShader () {
+@@ -337,18 +552,30 @@ void CText::buildShader () {
  }
  
  void CText::uploadQuadVertices () {
@@ -7031,7 +7184,7 @@ index 8368634f..5edabc65 100644
      };
  
      const bool firstUpload = (m_vao == 0);
-@@ -382,16 +603,8 @@ void CText::render () {
+@@ -382,16 +609,8 @@ void CText::render () {
      std::string str = "Text " + this->getObject ().name + " (" + std::to_string (this->getObject ().id) + ")";
      glPushDebugGroup (GL_DEBUG_SOURCE_APPLICATION, 0, -1, str.c_str ());
  #endif /* DEBUG */
@@ -7050,7 +7203,7 @@ index 8368634f..5edabc65 100644
  
      const unsigned int pixelSize = computeEffectivePixelSize ();
      if (pixelSize != m_lastPixelSize) {
-@@ -402,36 +615,60 @@ void CText::render () {
+@@ -402,36 +621,60 @@ void CText::render () {
  	rebuildTextureFrom (renderedText);
      }
  
@@ -7131,10 +7284,10 @@ index 8368634f..5edabc65 100644
      glActiveTexture (GL_TEXTURE0);
      glBindTexture (GL_TEXTURE_2D, m_texture);
 diff --git a/src/WallpaperEngine/Render/Objects/CText.h b/src/WallpaperEngine/Render/Objects/CText.h
-index 06c413f0..78e7fad9 100644
+index 06c413f0..4503d48d 100644
 --- a/src/WallpaperEngine/Render/Objects/CText.h
 +++ b/src/WallpaperEngine/Render/Objects/CText.h
-@@ -5,6 +5,7 @@
+@@ -5,9 +5,11 @@
  
  #include <GL/glew.h>
  #include <glm/vec2.hpp>
@@ -7142,7 +7295,11 @@ index 06c413f0..78e7fad9 100644
  #include <glm/vec4.hpp>
  
  #include "WallpaperEngine/Render/CObject.h"
-@@ -57,6 +58,14 @@ private:
++#include "WallpaperEngine/Render/VideoMemory.h"
+ #include "WallpaperEngine/Scripting/ScriptEngine.h"
+ #include "WallpaperEngine/Scripting/ScriptableObject.h"
+ 
+@@ -57,6 +59,14 @@ private:
      bool initFreeType ();
      bool loadEmbeddedFont ();
      bool loadSystemFont ();
@@ -7157,6 +7314,14 @@ index 06c413f0..78e7fad9 100644
      unsigned int computeEffectivePixelSize () const;
      void initScriptLayer ();
  
+@@ -70,6 +80,7 @@ private:
+     std::vector<uint8_t> m_fontData;
+ 
+     GLuint m_texture = 0;
++    VideoMemory::Share m_memory;
+     GLuint m_program = 0;
+     GLuint m_vao = 0;
+     GLuint m_vbo = 0;
 diff --git a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
 index e93c2937..97d514e5 100644
 --- a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
@@ -9092,6 +9257,114 @@ index 0485a03c..2f42197c 100644
      std::map<std::string, std::shared_ptr<const TextureProvider>> m_textureCache = {};
      /** The callback to de-register media events */
      std::function<void ()> m_mediaCallback;
+diff --git a/src/WallpaperEngine/Render/VideoMemory.cpp b/src/WallpaperEngine/Render/VideoMemory.cpp
+new file mode 100644
+index 00000000..64aad5fa
+--- /dev/null
++++ b/src/WallpaperEngine/Render/VideoMemory.cpp
+@@ -0,0 +1,60 @@
++#include "VideoMemory.h"
++#include "WallpaperEngine/Logging/Log.h"
++
++#include <GL/glew.h>
++#include <algorithm>
++#include <cstdlib>
++
++using namespace WallpaperEngine::Render;
++
++namespace {
++constexpr size_t kMegabyte = 1024 * 1024;
++// everything that touches OpenGL runs on the main thread
++size_t usedBytes = 0;
++int refusals = 0;
++
++size_t findLimit () {
++    if (const char* wanted = getenv ("LWE_VIDEO_MEMORY_MB"); wanted != nullptr && atoll (wanted) > 0) {
++	return static_cast<size_t> (atoll (wanted)) * kMegabyte;
++    }
++
++    // graphics chips without memory of their own say something small here, or all of the computer's memory. Real
++    // wallpapers take up to about 1.3 GB, three of the heaviest on three screens 2 GB together
++    GLint cardKilobytes = 0;
++
++    if (glewIsSupported ("GL_NVX_gpu_memory_info")) {
++	glGetIntegerv (GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &cardKilobytes);
++    }
++
++    return std::clamp<size_t> (
++	static_cast<size_t> (std::max (cardKilobytes, 0)) / 1024 * 3 / 4, 3072, 8192
++    ) * kMegabyte;
++}
++} // namespace
++
++size_t VideoMemory::limit () {
++    static const size_t limit = findLimit ();
++    return limit;
++}
++
++VideoMemory::Share::~Share () { usedBytes -= this->m_bytes; }
++
++bool VideoMemory::Share::resize (const size_t bytes, const std::string& name, const bool needed) {
++    const size_t others = usedBytes - this->m_bytes;
++
++    if (!needed && (bytes > limit () || others > limit () - bytes)) {
++	// a script can ask again on every frame
++	if (refusals++ < 20) {
++	    sLog.error (
++		"Out of video memory for wallpapers, leaving out ", name, " (", bytes / kMegabyte, " MB, ",
++		others / kMegabyte, " of ", limit () / kMegabyte, " MB in use)"
++	    );
++	}
++
++	return false;
++    }
++
++    this->m_bytes = bytes;
++    usedBytes = others + bytes;
++    return true;
++}
+diff --git a/src/WallpaperEngine/Render/VideoMemory.h b/src/WallpaperEngine/Render/VideoMemory.h
+new file mode 100644
+index 00000000..c82dd699
+--- /dev/null
++++ b/src/WallpaperEngine/Render/VideoMemory.h
+@@ -0,0 +1,36 @@
++#pragma once
++
++#include <cstddef>
++#include <string>
++
++namespace WallpaperEngine::Render {
++/**
++ * One limit for all the framebuffers and textures of this process, whatever screen they are for. A small scene file
++ * can ask for hundreds of 16384x16384 buffers, and a full video card takes the whole desktop with it.
++ */
++class VideoMemory {
++public:
++    /** What one framebuffer or texture takes, given back when it goes */
++    class Share {
++    public:
++	Share () = default;
++	Share (const Share&) = delete;
++	Share& operator= (const Share&) = delete;
++	~Share ();
++
++	/**
++	 * Call before giving OpenGL the size, replaces what this share had
++	 *
++	 * @param needed For the few buffers nothing can be drawn without: counted, never refused
++	 * @return false if it doesn't fit (logged), the share stays as it was then
++	 */
++	bool resize (size_t bytes, const std::string& name, bool needed = false);
++
++    private:
++	size_t m_bytes = 0;
++    };
++
++    /** In bytes. LWE_VIDEO_MEMORY_MB, or by the size of the card */
++    static size_t limit ();
++};
++} // namespace WallpaperEngine::Render
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 index ab63d78e..d2c36602 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
@@ -14554,10 +14827,35 @@ index fa05f401..911bdd2b 100644
 +  }
 +};
 diff --git a/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.cpp b/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.cpp
-index 3d651665..1f9bbaf6 100644
+index 3d651665..d47505c8 100644
 --- a/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.cpp
 +++ b/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.cpp
-@@ -224,6 +224,9 @@ void GLPlayer::init () {
+@@ -152,6 +152,14 @@ void GLPlayer::render () const {
+ 	    continue;
+ 	}
+ 
++	// no memory for that: mpv scales it to the size it has. A video wallpaper is only this, it always gets it
++	if (!this->m_memory.resize (
++		static_cast<size_t> (width) * static_cast<size_t> (height) * 4, "a video's full size",
++		!this->m_doWeOwnFramebuffer
++	    )) {
++	    continue;
++	}
++
+ 	this->m_width = width;
+ 	this->m_height = height;
+ 	// reconfigure the texture
+@@ -189,6 +197,9 @@ void GLPlayer::prepareGL () {
+ 	return;
+     }
+ 
++    this->m_memory.resize (
++	static_cast<size_t> (this->m_width) * static_cast<size_t> (this->m_height) * 4, "a video", true
++    );
+     glGenFramebuffers (1, &this->m_fbo);
+     glBindFramebuffer (GL_FRAMEBUFFER, this->m_fbo);
+     glBindTexture (GL_TEXTURE_2D, this->m_outputTexture);
+@@ -224,6 +235,9 @@ void GLPlayer::init () {
      mpv_set_option_string (this->m_handle, "input-cursor", "no");
      mpv_set_option_string (this->m_handle, "cursor-autohide", "no");
      mpv_set_option_string (this->m_handle, "config", "no");
@@ -14567,6 +14865,26 @@ index 3d651665..1f9bbaf6 100644
      mpv_set_option_string (this->m_handle, "fbo-format", "rgba8");
      mpv_set_option_string (this->m_handle, "vo", "libmpv");
      mpv_set_option_string (this->m_handle, "profile", "fast");
+diff --git a/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.h b/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.h
+index 2cf788a3..a49dfd3e 100644
+--- a/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.h
++++ b/src/WallpaperEngine/VideoPlayback/MPV/GLPlayer.h
+@@ -2,6 +2,7 @@
+ 
+ #include "MemoryStreamProtocol.h"
+ #include "WallpaperEngine/Render/RenderContext.h"
++#include "WallpaperEngine/Render/VideoMemory.h"
+ 
+ #include <GL/glew.h>
+ #include <mpv/client.h>
+@@ -62,6 +63,7 @@ private:
+ protected:
+     bool m_doWeOwnFramebuffer;
+     GLuint m_outputTexture;
++    mutable VideoMemory::Share m_memory;
+     GLuint m_fbo = GL_NONE;
+     mutable int64_t m_width;
+     mutable int64_t m_height;
 diff --git a/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp b/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
 index 93c82ed6..8cf85496 100644
 --- a/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp

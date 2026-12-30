@@ -13,19 +13,21 @@ declare -A want=([ok_script]='SCRIPT RAN' [js_foreign_this_method]='TypeError' [
  [x_loop_load]='OTHER RUNS' [x_loop_init]='OTHER RUNS' [x_loop_catch]='OTHER RUNS' [x_loop_timer]='OTHER RUNS' [x_loop_async]='more than 5 s'
  [x_loop_getter]='more than 2 s' [x_loop_tostring]='more than 2 s' [x_loop_regex]='more than 2 s' [x_mem_hoard]='out of memory' [x_mem_vectors]='too many vectors'
  [snd_next]='SONG 4 1.mp3' [snd_repeat]='SONG 4 0.mp3' [x_nested_quine]=END [x_storage_ok]='GOT \[{"q":1},"small","two"\]'
- [x_native_load]=$'more than 5 s\nOTHER RUNS' [x_native_weak]=$'WEAK DONE\nOTHER RUNS' [x_native_accents]=$'ACCENTS 4000001 316 301\nOTHER RUNS')   # every line has to be logged
+ [x_native_load]=$'more than 5 s\nOTHER RUNS' [x_native_weak]=$'WEAK DONE\nOTHER RUNS' [x_native_accents]=$'ACCENTS 4000001 316 301\nOTHER RUNS')   # every line has to be logged, one with a ! must not be
 native=$'more than 2 s\nOTHER RUNS'   # any other x_native_*: stopped, and the wallpaper goes on
 refuse=' '
 [ "$CASES" = files.py ] && { want=([one_bad_layer]='GOOD LAYER RUNS' [one_bad_field]='GOOD LAYER RUNS' [js_deep_layer]='AFTER DEEP' [ok_script]='SCRIPT RAN'
  [tex_short_rgba]='not enough for' [tex_r8_short]='not enough for' [tex_dxt_short]='not enough for' [tex_size_lie]='not enough for' [tex_lz4_short]='not enough for' [tex_lz4_bomb]='does not fit the file'
  [tex_no_mips]='without mipmaps' [tex_no_images]='without images' [tex_frames_zero]='without frames' [tex_png_claims_huge]='too large' [mat_no_passes]='without passes' [p_no_texture]='without a texture'
  [sh_include_self]='Too many includes' [sh_include_pair]='Too many includes' [mdl_ok]='Loaded puppet' [mdl_block_loop]='ends before it starts' [mdl_bones_loop]='ends before it starts'
- [mdl_track_huge]='unexpected end of file' [mdl_vertices_huge]='unexpected end of file')
+ [vram_layers]=$'leaving out\nGOOD LAYER RUNS' [vram_scene_first]=$'leaving out\nGOOD LAYER RUNS' [vram_textures]=$'leaving out\nGOOD LAYER RUNS' [vram_texts]=$'leaving out\nGOOD LAYER RUNS'
+ [vram_given_back]=$'MADE 20\n!leaving out' [mdl_track_huge]='unexpected end of file' [mdl_vertices_huge]='unexpected end of file')
  refuse=' json_deep json_size_huge json_size_zero json_width_string pkg_count_huge pkg_empty pkg_head_4g pkg_len_4g pkg_off_4g prj_empty prj_file_types prj_garbage prj_types '; }
 export refuse MEM=${MEM:-4G}
 cat >"$S/run.sh" <<'R'
 cd /home/eng; export WAYLAND_DISPLAY=wt LD_LIBRARY_PATH=/home/eng:/home/eng/lib SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE=/dev/null ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1:detect_odr_violation=0
 prlimit --core=1:1 --pid $$
+[[ $1 != vram_* ]] || export LWE_VIDEO_MEMORY_MB=64
 # another name: wallpaper.sh stops every engine called linux-wallpaperengine when the desktop's wallpaper changes
 ln -s /home/eng/linux-wallpaperengine /tmp/enginetest
 /tmp/enginetest --volume 60 --no-fullscreen-pause --fps 30 --window 0x0x640x360 --assets-dir /home/assets /home/s/cases/$1 >/home/s/out/$1.log 2>&1 & p=$!
@@ -43,7 +45,8 @@ one() {
  ok=ok; good="alive, exit 0"; [[ $refuse == *" $1 "* ]] && good="died, code 1"
  [ "$r" = "$good" ] || ok=FAIL
  grep -q 'AddressSanitizer\|runtime error' "$S/out/$1.log" && { ok=FAIL; r+=", sanitizer error"; }
- while read -r w; do [ -z "$w" ] || grep -q -- "$w" "$S/out/$1.log" || { ok=FAIL; r+=", never logged '$w'"; }; done <<<"$2"
+ while read -r w; do [[ $w == !* ]] && { grep -q -- "${w:1}" "$S/out/$1.log" && { ok=FAIL; r+=", logged '${w:1}'"; }; continue; }
+  [ -z "$w" ] || grep -q -- "$w" "$S/out/$1.log" || { ok=FAIL; r+=", never logged '$w'"; }; done <<<"$2"
  echo "$ok $1: ${r:-killed at the memory limit}"
 }
 export -f one; [ $# -gt 0 ] || set -- $(ls "$S/cases")

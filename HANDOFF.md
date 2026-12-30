@@ -10,10 +10,16 @@ Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new 
     JS_RequestInterrupt makes the next check a real one: ScriptEngine calls it from a CPU time timer, every 100 ms while
     scripts run (SIGRTMAX-2, only the main thread; short scripts never get the signal).
   * Freeing many WeakRefs and sorting long runs of accents (normalize) took forever where nothing can stop them: faster code.
+- Video memory has one limit per engine process, all its screens together (Render/VideoMemory): 3/4 of the card's own memory, at least
+  3 GB, at most 8 GB. LWE_VIDEO_MEMORY_MB=<MB> overrides it. A framebuffer that doesn't fit stays transparent, a texture that doesn't fit
+  leaves its layer out, a text too; the log says "Out of video memory for wallpapers" (20 times at most). The buffer
+  a wallpaper itself is drawn in is counted but never refused. Not counted: web pages, video decoding, album covers, meshes.
+  Measured at 2560x1440: 7 to 600 MB for the library, 843 MB for the old Persona 5 scene, 1.8 GB for that on three screens.
+  Screens with different engine settings are separate processes, each with its own limit.
 - sound-layers.patch CHANGES THE QUICKJS SUBMODULE now. Patch regen: cd dev && git add -N <new files> && git diff --submodule=diff --
   src/WallpaperEngine CMakeLists.txt CMakeModules src/External/quickjs > ../sound-layers.patch. The PKGBUILD updates submodules with
   --force, or a second makepkg would patch quickjs twice. When upstream moves quickjs, these changes have to move along.
-- Checked: check.sh 82 of 82 and CASES=files.py check.sh 104 of 104, release and ASan. Of the 29 x_native_* cases pkgrel 32 fails 28.
+- Checked: check.sh 82 of 82 and CASES=files.py check.sh 109 of 109, release and ASan. Pictures of 31 library wallpapers: no difference beyond moving parts. Of the 29 x_native_* cases pkgrel 32 fails 28.
 
 ## Previous START HERE (2026-12-28, round 32: web wallpapers and covers, pkgrel 32)
 Source: ~/Ricelin/break-it-2026-12-27/engine.md, the web and MPRIS findings.

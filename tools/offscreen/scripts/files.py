@@ -161,3 +161,17 @@ image("sh_include_pair", tex(64, 64), shader="evil", extra={"shaders/evil.vert":
 BDF = "STARTFONT 2.1\nFONT -t-t-medium-r-normal--16-160-75-75-c-80-iso10646-1\nSIZE 16 75 75\nFONTBOUNDINGBOX 8 16 0 0\nSTARTPROPERTIES 2\nFONT_ASCENT 16\nFONT_DESCENT 0\nENDPROPERTIES\nCHARS 1\nSTARTCHAR H\nENCODING 72\nSWIDTH 500 0\nDWIDTH 8 0\nBBX 8 16 0 0\nBITMAP\n" + "81\n" * 16 + "ENDCHAR\nENDFONT\n"
 scene("txt_bitmap_font", [T(text={"value": "HHH"}, font="fonts/a.bdf", pointsize=16 * 72 / 300)], files={"fonts/a.bdf": BDF})
 scene("txt_lines_wrap", [T(text={"value": "word " * 60000}, limitwidth=True, maxwidth=1)])
+# ---- video memory: check.sh gives these a limit of 64 MB. In a hidden screen it is ordinary memory, so without a limit they are killed
+GO = obj(id=99, alpha={"value": 1.0, "script": upd("console.log('GOOD LAYER RUNS')")})
+FX = {"effects": [{"id": 90, "file": "effects/e/effect.json", "visible": True}]}
+FXF = {"effects/e/effect.json": {"passes": [{"material": "materials/e.json", "target": "_rt_e", "bind": [{"name": "previous", "index": 0}]}, {"material": "materials/e.json", "bind": [{"name": "_rt_e", "index": 0}]}],
+    "fbos": [{"name": "_rt_e", "scale": 1, "format": "rgba8888"}]}, "materials/e.json": {"passes": [{"shader": "genericimage2", "blending": "normal", "cullmode": "nocull", "depthtest": "disabled", "depthwrite": "disabled"}]}}
+scene("vram_layers", [obj(id=10 + i, name="big%d" % i, size="8000 8000", **FX) for i in range(12)] + [GO], files=FXF)
+scene("vram_scene_first", [obj(size="3000 3000", **FX), GO], files=FXF, general={"orthogonalprojection": {"width": 5000, "height": 5000}})   # the scene's own 95 MB are never refused
+scene("vram_textures", [obj(id=10 + i, name="t%d" % i, image="models/%d.json" % i) for i in range(12)] + [GO], files={k: v for i in range(12) for k, v in {
+    "models/%d.json" % i: {"material": "materials/%d.json" % i}, "materials/%d.json" % i: {"passes": [{"shader": "genericimage2", "blending": "translucent", "textures": ["t%d" % i]}]},
+    "materials/t%d.tex" % i: tex(64, 64, fif=13, imgs=[(64, 64, 0, 0, png(12000, 12000))])}.items()})
+scene("vram_texts", [T(id=10 + i, name="x%d" % i, text={"value": ("word " * 200 + "\n") * 30}, pointsize=60) for i in range(12)] + [GO])
+# 45 MB layers made and removed one after the other: only fits if the memory comes back
+scene("vram_given_back", [obj(alpha={"value": 1.0, "script": "let n=0,made=0,l; export function update(v){ n++; if(l) thisScene.destroyLayer(l); l=undefined; if(n==45) console.log('MADE '+made); if(n<40&&n%2) { l=thisScene.createLayer({image:'models/util/solidlayer.json',size:'2000 2000',origin:'640 360 0',"
+    "effects:[{id:90,file:'effects/e/effect.json',visible:true}]}); made++; } return v }"})], files=FXF)
