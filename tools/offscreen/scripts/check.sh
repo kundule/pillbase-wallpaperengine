@@ -13,7 +13,7 @@ declare -A want=([ok_script]='SCRIPT RAN' [js_foreign_this_method]='TypeError' [
  [x_loop_load]='OTHER RUNS' [x_loop_init]='OTHER RUNS' [x_loop_catch]='OTHER RUNS' [x_loop_timer]='OTHER RUNS' [x_loop_async]='more than 5 s'
  [x_loop_getter]='more than 2 s' [x_loop_tostring]='more than 2 s' [x_loop_regex]='more than 2 s' [x_mem_hoard]='out of memory' [x_mem_vectors]='too many vectors'
  [snd_next]='SONG 4 1.mp3' [snd_repeat]='SONG 4 0.mp3' [x_nested_quine]=END [x_storage_ok]='GOT \[{"q":1},"small","two"\]'
- [x_native_load]=$'more than 5 s\nOTHER RUNS' [x_native_weak]=$'WEAK DONE\nOTHER RUNS' [x_native_accents]=$'ACCENTS 4000001 316 301\nOTHER RUNS')   # every line has to be logged, one with a ! must not be
+ [x_native_load]=$'more than 5 s\nOTHER RUNS' [x_native_weak]=$'WEAK DONE\nOTHER RUNS' [x_weak_symbol]=$'SYMBOLS DONE\nOTHER RUNS' [x_native_accents]=$'ACCENTS 4000001 316 301\nOTHER RUNS')   # every line has to be logged, one with a ! must not be
 native=$'more than 2 s\nOTHER RUNS'   # any other x_native_*: stopped, and the wallpaper goes on
 refuse=' '
 [ "$CASES" = files.py ] && { want=([one_bad_layer]='GOOD LAYER RUNS' [one_bad_field]='GOOD LAYER RUNS' [js_deep_layer]='AFTER DEEP' [ok_script]='SCRIPT RAN'

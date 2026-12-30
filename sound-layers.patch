@@ -327,7 +327,7 @@ index 09a76a7..5c1be23 100644
      if (buf_len <= 1 || (n_type & 1) != 0) {
          /* NFD / NFKD */
 diff --git a/src/External/quickjs/quickjs.c b/src/External/quickjs/quickjs.c
-index af34352..15a66c3 100644
+index af34352..b709583 100644
 --- a/src/External/quickjs/quickjs.c
 +++ b/src/External/quickjs/quickjs.c
 @@ -523,7 +523,7 @@ struct JSContext {
@@ -908,7 +908,40 @@ index af34352..15a66c3 100644
              JS_FreeValue(ctx, fre->held_val);
              JS_FreeValue(ctx, fre->token);
              js_free(ctx, fre);
-@@ -59583,9 +59654,22 @@ static void insert_weakref_record(JSValueConst target,
+@@ -59489,6 +59560,7 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+     JSMapRecord *mr;
+     JSMapState *s;
+     JSFinRecEntry *fre;
++    JSGCPhaseEnum phase = rt->gc_phase;
+ 
+     /* first pass to remove the records from the WeakMap/WeakSet
+        lists */
+@@ -59517,7 +59589,12 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+     }
+ 
+     /* second pass to free the values to avoid modifying the weak
+-       reference list while traversing it. */
++       reference list while traversing it. The key can be a symbol, and those
++       are freed outside of free_zero_refcount(): without the phase a
++       WeakRef or registry held by a value would be finalized right here and
++       free records that are still in this list. */
++    if (phase == JS_GC_PHASE_NONE)
++        rt->gc_phase = JS_GC_PHASE_DECREF;
+     for(wr = *first_weak_ref; wr != NULL; wr = wr_next) {
+         wr_next = wr->next_weak_ref;
+         switch(wr->kind) {
+@@ -59556,6 +59633,10 @@ static void reset_weak_ref(JSRuntime *rt, JSWeakRefRecord **first_weak_ref)
+     }
+ 
+     *first_weak_ref = NULL; /* fail safe */
++    if (phase == JS_GC_PHASE_NONE) {
++        rt->gc_phase = phase;
++        free_zero_refcount(rt);
++    }
+ }
+ 
+ static bool is_valid_weakref_target(JSValueConst val)
+@@ -59583,9 +59664,22 @@ static void insert_weakref_record(JSValueConst target,
      JSWeakRefRecord **pwr = get_first_weak_ref(target);
      /* Add the weak reference */
      wr->next_weak_ref = *pwr;

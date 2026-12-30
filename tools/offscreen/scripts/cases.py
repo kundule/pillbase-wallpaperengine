@@ -129,6 +129,8 @@ for name, body in {
 script("x_native_load",f"Array.prototype.indexOf.call({HUGE},1); export function update(v){{return v}}",objs=OTHER)
 # these took minutes and nothing could stop them: a finalizer looking for its record, sorting a run of accents
 script("x_native_weak",upd("const k={}; let a=[]; for(let i=0;i<4e5;i++) a.push(new WeakRef(k)); a.length=0; console.log('WEAK DONE')"),objs=OTHER)
+# a symbol as key, and its own value holds the last WeakRef or registry for it: QuickJS freed a record of the list it was going through
+script("x_weak_symbol",upd("const m=new WeakMap(); for(let i=0;i<50;i++){ let s=Symbol('x'); m.set(s,{a:new WeakRef(s),b:new WeakRef(s)}); s=null; s=Symbol('y'); let r=new FinalizationRegistry(()=>{}); r.register(s,1); m.set(s,{r}); r=null; s=null } console.log('SYMBOLS DONE')"),objs=OTHER)
 script("x_native_accents",upd("const s=('a'+'\\u0316\\u0301'.repeat(2e6)).normalize('NFD'); console.log('ACCENTS '+s.length+' '+s.charCodeAt(1).toString(16)+' '+s.charCodeAt(4e6).toString(16))"),objs=OTHER)
 script("x_storage_ok","let n=0; export function update(v){ n++; if(n==3){ localStorage.set('a',{q:1}); localStorage.set('big','x'.repeat(6<<20)); localStorage.set('b','two'); localStorage.set('big','small'); console.log('GOT '+JSON.stringify([localStorage.get('a'),localStorage.get('big'),localStorage.get('b')])) } return v }")
 MK="thisScene.createLayer({image:'models/util/solidlayer.json',origin:'0 0 0',size:'10 10'})"
