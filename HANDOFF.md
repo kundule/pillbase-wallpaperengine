@@ -11,7 +11,7 @@ Written 2026-12-13, updated 2026-12-15 (through round 21). To continue in a new 
     scripts run (SIGRTMAX-2, only the main thread; short scripts never get the signal).
   * Freeing many WeakRefs and sorting long runs of accents (normalize) took forever where nothing can stop them: faster code.
 - Video memory has one limit per engine process, all its screens together (Render/VideoMemory): 3/4 of the card's own memory, at least
-  3 GB, at most 8 GB. LWE_VIDEO_MEMORY_MB=<MB> overrides it. A framebuffer that doesn't fit stays transparent, a texture that doesn't fit
+  3 GB, at most 4 GB (more is left for games). LWE_VIDEO_MEMORY_MB=<MB> overrides it. A framebuffer that doesn't fit stays transparent, a texture that doesn't fit
   leaves its layer out, a text too; the log says "Out of video memory for wallpapers" (20 times at most). The buffer
   a wallpaper itself is drawn in is counted but never refused. Not counted: web pages, video decoding, album covers, meshes.
   Measured at 2560x1440: 7 to 600 MB for the library, 843 MB for the old Persona 5 scene, 1.8 GB for that on three screens.

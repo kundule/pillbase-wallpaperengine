@@ -9294,7 +9294,7 @@ index 0485a03c..2f42197c 100644
      std::function<void ()> m_mediaCallback;
 diff --git a/src/WallpaperEngine/Render/VideoMemory.cpp b/src/WallpaperEngine/Render/VideoMemory.cpp
 new file mode 100644
-index 00000000..64aad5fa
+index 00000000..85ae05fe
 --- /dev/null
 +++ b/src/WallpaperEngine/Render/VideoMemory.cpp
 @@ -0,0 +1,60 @@
@@ -9327,7 +9327,7 @@ index 00000000..64aad5fa
 +    }
 +
 +    return std::clamp<size_t> (
-+	static_cast<size_t> (std::max (cardKilobytes, 0)) / 1024 * 3 / 4, 3072, 8192
++	static_cast<size_t> (std::max (cardKilobytes, 0)) / 1024 * 3 / 4, 3072, 4096
 +    ) * kMegabyte;
 +}
 +} // namespace
